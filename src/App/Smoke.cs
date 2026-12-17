@@ -16,6 +16,7 @@ internal static class Smoke
         if (Directory.Exists(directory)) return 2;
         Directory.CreateDirectory(directory);
         try {
+            await TestUpdates(directory);
             var store = new Store(directory);
             var shared = Directory.CreateDirectory(Path.Combine(directory,"游戏设计")).FullName;
             var page = Path.Combine(shared,"README.md");
@@ -60,5 +61,23 @@ internal static class Smoke
             File.WriteAllText(Path.Combine(directory,"error.log"),e.ToString());
             return 1;
         }
+    }
+
+    private static async Task TestUpdates(string directory)
+    {
+        const string sample = """
+            {"tag_name":"v1.3.1","assets":[{"name":"BGD-Zhiyu-v1.3.1-win-x64-Setup.exe","size":3,
+            "digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}
+            """;
+        Check(Updates.ParseRelease(sample,new Version(1,3,1,0)) == null, "相同版本不应重复更新");
+        Check(Updates.ParseRelease(sample,new Version(1,10,0,0)) == null, "更新程序不能降级");
+        var next = Updates.ParseRelease(sample,new Version(1,2,9,0))!;
+        var file = Path.Combine(directory,"integrity.test");
+        File.WriteAllText(file,"abc");
+        await Updates.Verify(file,next,default);
+        File.WriteAllText(file,"bad");
+        try { await Updates.Verify(file,next,default); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("校验失败的升级包未被拒绝");
     }
 }

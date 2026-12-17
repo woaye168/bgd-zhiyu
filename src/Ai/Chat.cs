@@ -33,7 +33,7 @@ public sealed partial class AiService
             await output.FlushAsync(ct);
         }
 
-        if (!Enabled) { await Write(new { error = "请先配置模型名称、服务地址和 API Key。" }); return; }
+        if (!Enabled) { await Write(new { error = ChatStatus }); return; }
         if (request.ValueKind != JsonValueKind.Object || !request.TryGetProperty("messages", out var messages) ||
             messages.ValueKind != JsonValueKind.Array)
         {
@@ -71,7 +71,7 @@ public sealed partial class AiService
             {
                 Content = JsonContent.Create(new { model, messages = history, stream = true })
             };
-            message.Headers.Authorization = new("Bearer", _key);
+            if (!string.IsNullOrEmpty(_key)) message.Headers.Authorization = new("Bearer", _key);
             using var response = await Http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
             if (!response.IsSuccessStatusCode)
             {

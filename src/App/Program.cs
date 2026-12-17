@@ -32,6 +32,9 @@ internal static class Program
 internal sealed class Dashboard : Form
 {
     private readonly Store store;
+    private readonly Updates updates;
+    private readonly ModelDownload downloads;
+    private readonly CancellationTokenSource shutdown = new();
     private readonly Dictionary<string, Site> sites = [];
     private readonly WebView2 view = new() { Dock = DockStyle.Fill, AllowExternalDrop = false };
     private readonly SemaphoreSlim gate = new(1);
@@ -41,6 +44,8 @@ internal sealed class Dashboard : Form
     public Dashboard(Store store)
     {
         this.store = store;
+        updates = new Updates(store.Root, Assembly.GetExecutingAssembly().GetName().Version!, Close);
+        downloads = new ModelDownload(Path.Combine(store.Root, "models"));
         Text = "BGD · 知屿";
         BackColor = Color.White;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -68,6 +73,7 @@ internal sealed class Dashboard : Form
             web.NewWindowRequested += (_,args) => args.Handled = true;
             web.WebMessageReceived += Receive;
             web.Navigate(ManagerUrl);
+            _ = updates.CheckAsync();
         } catch (Exception ex) {
             if (closing) return;
             MessageBox.Show(this, "请确认已安装 Microsoft Edge WebView2 运行时。\n" + ex.Message, Text);
@@ -80,18 +86,19 @@ internal sealed class Dashboard : Form
         if (closing || e.Source != ManagerUrl) return;
         var msg = JsonSerializer.Deserialize<JsonElement>(e.WebMessageAsJson);
         if (!msg.TryGetProperty("id", out var id)) return;
-        await gate.WaitAsync();
+        var action = msg.GetProperty("action").GetString();
+        bool serialized = action is not ("aiModels" or "modelProgress" or "updateStatus");
+        if (serialized) await gate.WaitAsync();
         object? result = null;
         string? error = null;
         try {
             if (closing) return;
-            var action = msg.GetProperty("action").GetString();
             msg.TryGetProperty("data", out var data);
             result = await DispatchAsync(action, data);
         } catch (Exception ex) {
             error = ex.Message;
-            store.Log(error);
-        } finally { gate.Release(); }
+            store.Log(action is "aiModels" or "aiSave" ? "AI 配置操作失败" : error);
+        } finally { if (serialized) gate.Release(); }
         if (!closing) view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {id, result, error}, Store.Json));
     }
 
@@ -128,6 +135,9 @@ internal sealed class Dashboard : Form
         if (closing) return;
         closing = true;
         Enabled = false;
+        shutdown.Cancel();
+        downloads.Dispose();
+        updates.Dispose();
         await Task.Yield();
         await gate.WaitAsync();
         try { await StopAll(); }
@@ -171,7 +181,23 @@ internal sealed class Dashboard : Form
             case "copy": Clipboard.SetText(Field("text")); return null;
             case "dataFolder": Open(store.Root); return null;
             case "logs": Open(store.LogPath); return null;
-            case "aiConfig": Process.Start("notepad.exe", $"\"{store.AiPath}\""); return null;
+            case "aiGet": return AiService.ReadSettings(store.AiPath);
+            case "aiModels": return await AiService.FetchModelsAsync(store.AiPath, data, shutdown.Token);
+            case "aiSave": {
+                var enabled = data.GetProperty("enabledIds").EnumerateArray().Select(id => id.GetString()).ToHashSet();
+                var changed = store.Items.Where(x => sites.ContainsKey(x.Id) && (x.Ai || enabled.Contains(x.Id)))
+                    .Select(x => x.Id).ToHashSet();
+                AiService.SaveSettings(store.AiPath, data);
+                store.Commit(store.Items.Select(x => x with { Ai = enabled.Contains(x.Id) }).ToList());
+                foreach (var lib in store.Items.Where(x => changed.Contains(x.Id))) {
+                    await Stop(lib.Id);
+                    await Start(lib);
+                }
+                return null;
+            }
+            case "modelDownload": downloads.Start(Field("kind")); return null;
+            case "modelProgress": return downloads.Progress;
+            case "modelCancel": downloads.Cancel(); return null;
             case "backup": {
                 using var dlg = new SaveFileDialog { Filter = "知识库配置|*.json",FileName = $"知屿备份-{DateTime.Now:yyyyMMdd}.json" };
                 if (dlg.ShowDialog(this) == DialogResult.OK) File.WriteAllText(dlg.FileName,JsonSerializer.Serialize(store.Items,Store.Json));
@@ -186,7 +212,9 @@ internal sealed class Dashboard : Form
                 }
                 return null;
             }
-            case "update": Open("https://github.com/woaye168/bgd-zhiyu/releases/latest"); return "已打开 GitHub 最新版本页面";
+            case "update": _ = updates.CheckAsync(); return null;
+            case "updateStatus": return updates.Current;
+            case "installUpdate": _ = updates.InstallAsync(); return null;
         }
         var item = store.Items.Single(x => x.Id == Field("id"));
         switch (action) {

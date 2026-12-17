@@ -3,23 +3,28 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   Archive, BookOpen, Check, CircleAlert, Copy, DatabaseBackup, ExternalLink, FileText,
   Folder, FolderOpen, HardDrive, Library, Logs, Monitor, Network, Pencil, Play, Plus,
-  RefreshCw, RotateCw, Settings2, Sparkles, Square, Trash2, Waves, X
+  Download, RefreshCw, RotateCw, Settings2, Sparkles, Square, Trash2, Waves, X
 } from 'lucide-vue-next'
 import LibraryEditor from './LibraryEditor.vue'
+import AiSettings from './AiSettings.vue'
 import { request } from './bridge.js'
 
 const settings = [
-  ['aiConfig', Sparkles, 'AI 配置', '设置模型和服务接口。未配置时仍可阅读和搜索文档。'],
   ['dataFolder', HardDrive, '数据目录', '查看知屿在本机保存的配置与数据。'],
   ['logs', Logs, '运行日志', '查看站点启动、文档更新等运行记录。'],
   ['backup', Archive, '备份配置', '保存知识库列表与路径配置。备份不包含原始文档和 AI 密钥。'],
-  ['restore', DatabaseBackup, '恢复配置', '从备份文件中恢复知识库列表与路径配置。'],
-  ['update', ExternalLink, '查看更新', '在浏览器中打开 GitHub 最新版本页面。访问私有仓库需登录。']
+  ['restore', DatabaseBackup, '恢复配置', '从备份文件中恢复知识库列表与路径配置。']
 ]
 const state = ref({ libraries: [], version: '' })
 const selected = ref('')
 const current = computed(() => state.value.libraries.find(lib => lib.id === selected.value))
 const isSettings = ref(false)
+const aiEditor = ref(false)
+const aiConfigured = ref(false)
+const updateInfo = ref({state:'idle', version:'', message:''})
+const available = computed(() => updateInfo.value.state === 'available')
+const updating = computed(() => ['checking','downloading'].includes(updateInfo.value.state))
+const nextVersion = computed(() => updateInfo.value.version?.replace(/^v/i,'') || '')
 const initialized = ref(false)
 const loadingError = ref('')
 const busy = ref('')
@@ -27,7 +32,7 @@ const editor = ref(null)
 const confirmation = ref()
 const deleteTarget = ref(null)
 const toast = ref(null)
-let poll, toastTimer, generation = 0
+let poll, toastTimer, updateTimer, generation = 0
 
 function notify(message, error = false) {
   clearTimeout(toastTimer)
@@ -54,13 +59,65 @@ async function refresh(savedId = '') {
   }
 }
 
+async function checkAi() {
+  try {
+    const result = await request('aiGet')
+    aiConfigured.value = !!(result.baseUrl && result.models.length && !result.warning)
+  } catch { aiConfigured.value = false }
+}
+
+async function aiSaved() {
+  aiEditor.value = false
+  await Promise.all([refresh(),checkAi()])
+  notify('AI 配置已保存')
+}
+
+async function enableAi() {
+  if (!current.value || busy.value) return
+  const lib = current.value
+  busy.value = 'enable'
+  try {
+    await request('save', {...lib, ai:true})
+    await refresh()
+    notify(`「${lib.name}」已启用 AI`)
+  } catch (e) { notify(e.message,true) }
+  finally { busy.value = '' }
+}
+
+async function readUpdate() {
+  clearTimeout(updateTimer)
+  try {
+    const previous = updateInfo.value.state
+    updateInfo.value = await request('updateStatus')
+    if (updating.value) updateTimer = setTimeout(readUpdate, 800)
+    else if (previous === 'downloading' && updateInfo.value.state === 'error') notify(updateInfo.value.message, true)
+  } catch (e) { updateInfo.value = {state:'error',message:e.message} }
+}
+
+async function update(action) {
+  if (busy.value || updating.value) return
+  busy.value = action
+  updateInfo.value = action === 'installUpdate'
+    ? {state:'downloading',message:'正在准备下载…'}
+    : {state:'checking',message:'正在检查更新…'}
+  try {
+    await request(action)
+    await readUpdate()
+  } catch (e) {
+    updateInfo.value = {state:'error',message:e.message}
+    notify(e.message,true)
+  } finally { busy.value = '' }
+}
+
 onMounted(() => {
   refresh()
+  checkAi()
+  readUpdate()
   poll = setInterval(() => {
-    if (!document.hidden && !polling && !busy.value && !editor.value && !confirmation.value.open) refresh()
+    if (!document.hidden && !polling && !busy.value && !editor.value && !confirmation.value.open && !aiEditor.value) refresh()
   }, 3000)
 })
-onUnmounted(() => { clearInterval(poll); clearTimeout(toastTimer) })
+onUnmounted(() => { clearInterval(poll); clearTimeout(toastTimer); clearTimeout(updateTimer) })
 
 async function saved(data, savedId) {
   editor.value = null
@@ -78,15 +135,14 @@ async function run(action, data = {}) {
   if (busy.value) return
   busy.value = action
   try {
-    const result = await request(action, data)
-    if (action === 'update' && result) notify(result)
+    await request(action, data)
     if (action === 'copy') notify('已复制链接')
     if (action === 'rebuild') notify('已提交重建请求')
     if (action === 'delete') notify('已删除知识库，原始文件已保留')
   } catch (e) {
     notify(e.message, true)
   } finally {
-    if (!['copy', 'open', 'update'].includes(action)) await refresh()
+    if (!['copy', 'open'].includes(action)) await refresh()
     busy.value = ''
   }
 }
@@ -114,9 +170,15 @@ function confirmed() {
       </button>
     </nav>
     <div class="aside-footer">
-      <button :class="{ active: isSettings }" @click="isSettings = true">
-        <Settings2 />应用设置<small>{{ state.version }}</small>
-      </button>
+      <button :disabled="!!busy || !initialized" @click="aiEditor=true"><Sparkles/>AI 配置</button>
+      <button :class="{ active: isSettings }" @click="isSettings = true"><Settings2 />应用设置</button>
+      <div class="row versions">
+        <small v-if="state.version">v{{state.version}}</small>
+        <button v-if="available" class="upgrade" :disabled="!!busy" @click="update('installUpdate')" title="下载并安装更新，完成后自动重启知屿">
+          发现新版本 v{{nextVersion}}
+        </button>
+        <span v-else-if="updateInfo.state==='downloading'" class="progress" role="status"><RefreshCw class="spin"/>{{updateInfo.message || '正在下载更新…'}}</span>
+      </div>
     </div>
   </aside>
 
@@ -128,11 +190,25 @@ function confirmed() {
       <template v-if="isSettings">
         <h1>应用设置</h1>
         <section>
+          <div class="setting row">
+            <Sparkles/><div class="grow"><h3>AI 配置</h3><p class="hint">选择问答模型、下载本地模型，指定启用 AI 的知识库。</p></div>
+            <button :disabled="!!busy" @click="aiEditor=true">配置 AI</button>
+          </div>
           <div v-for="[action, Icon, title, text] in settings" :key="action" class="setting row">
             <component :is="Icon" />
             <div class="grow"><h3>{{ title }}</h3><p class="hint">{{ text }}</p></div>
             <button :disabled="!!busy" @click="run(action)">
               {{ busy === action ? '处理中…' : title }}
+            </button>
+          </div>
+          <div class="setting row">
+            <Download/>
+            <div class="grow">
+              <h3>版本更新 · {{state.version}}</h3>
+              <p role="status" class="hint runtime" :class="{error:updateInfo.state==='error'}">{{updateInfo.message || '启动时自动检查一次更新。'}}</p>
+            </div>
+            <button :disabled="updating || !!busy" @click="update('update')">
+              <RefreshCw v-if="updating" class="spin"/>{{updateInfo.state==='downloading'?'正在更新…':updating?'检查中…':'检查更新'}}
             </button>
           </div>
         </section>
@@ -155,6 +231,18 @@ function confirmed() {
           <button v-if="current.running" :disabled="!!busy" @click="service('rebuild')"><RefreshCw :class="{ spin: busy === 'rebuild' }" />重建索引</button>
         </div>
         <p v-if="current.running && current.status" class="hint runtime">{{ current.status }}</p>
+
+        <section class="box row ai-overview">
+          <Sparkles />
+          <div class="grow">
+            <h3>AI 问答 <span :class="{ready: current.ai && aiConfigured}">{{current.ai ? aiConfigured ? '已启用' : '待配置' : '未启用'}}</span></h3>
+            <p class="hint">{{!current.ai ? (aiConfigured?'全局问答服务已配置，请为此库启用 AI。':'可为此库配置语义搜索与问答。') : !aiConfigured ? '请在 AI 配置中检查服务地址和问答模型。' : current.running ? '从本机链接进入站点，在右下角提问。' : '启动站点后使用本机链接提问。'}}</p>
+            <p v-if="current.ai && current.aiStatus" class="hint runtime">{{ current.aiStatus }}</p>
+          </div>
+          <button v-if="!current.ai && aiConfigured" :disabled="!!busy" @click="enableAi">启用 AI</button>
+          <button v-else-if="current.ai && aiConfigured && current.running" :disabled="!!busy" @click="run('open',{id:current.id,url:current.urls[0]})">打开本机链接<ExternalLink/></button>
+          <button v-else :disabled="!!busy" @click="aiEditor=true">配置 AI</button>
+        </section>
 
         <section>
           <h2>访问地址</h2>
@@ -190,10 +278,8 @@ function confirmed() {
           <div class="row properties">
             <span>自动刷新　{{ current.autoRefresh ? '开' : '关' }}</span>
             <span>局域网访问　{{ current.lan ? '开' : '关' }}</span>
-            <span>AI 问答　{{ current.ai ? '开' : '关' }}</span>
           </div>
           <p class="hint truncate" :title="current.home">首页　{{ current.home || '自动生成' }}</p>
-          <p v-if="current.ai && current.aiStatus" class="hint runtime">{{ current.aiStatus }}</p>
         </section>
       </template>
       <template v-else-if="initialized">
@@ -210,6 +296,7 @@ function confirmed() {
   </main>
 
   <LibraryEditor v-if="editor" :library="editor.library" @cancel="editor = null" @saved="saved" />
+  <AiSettings v-if="aiEditor" :libraries="state.libraries" :selected="selected" @saved="aiSaved" @cancel="aiEditor=false" />
   <dialog ref="confirmation" class="confirmation" aria-labelledby="confirm-title">
     <h2 id="confirm-title">删除知识库？</h2>
     <p>将移除「{{ deleteTarget?.name }}」及其站点设置。原始文件和其他知识库不受影响。</p>
@@ -223,3 +310,16 @@ function confirmed() {
     <button class="icon" aria-label="关闭提示" @click="toast = null"><X /></button>
   </div>
 </template>
+
+<style scoped>
+.versions { margin:6px 0 2px 9px; min-height:24px; gap:6px; flex-wrap:wrap }
+.versions small { margin:0; font-variant-numeric:tabular-nums }
+.aside-footer button.upgrade { margin:0; width:auto; color:var(--accent); background:#ebeafd; font-weight:600; font-size:12px; padding:2px 6px }
+.aside-footer button.upgrade:hover { background:#e3e1fc }
+.progress { display:flex; align-items:center; color:var(--accent); font-size:12px; gap:5px; overflow-wrap:anywhere }
+.ai-overview { padding:14px 15px; gap:13px }
+.ai-overview > svg { color:var(--accent); align-self:flex-start; margin-top:2px }
+.ai-overview h3 span { margin-left:5px; font-size:12px; font-weight:500; color:var(--muted) }
+.ai-overview h3 .ready { color:#117351 }
+.ai-overview p { margin-top:2px }
+</style>

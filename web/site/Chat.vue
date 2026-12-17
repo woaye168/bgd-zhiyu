@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, onUnmounted, nextTick } from 'vue'
+import { computed, ref, onUnmounted, nextTick, watch } from 'vue'
 import { Sparkles, X, Send, Square, Trash2, Plus, History } from 'lucide-vue-next'
 import { link, load, save } from './library.js'
 import { render, diagrams } from './markdown.js'
@@ -9,6 +9,9 @@ const key = 'zhiyu:chat:' + props.library.id
 const sessions = ref(load(key, []))
 const index = ref(0), open = ref(false), listing = ref(false), busy = ref(false)
 const model = ref(props.library.models?.[0] || '')
+watch(() => props.library.models, (models, previous) => {
+  if (models[0] !== previous[0] || !models.includes(model.value)) model.value = models[0] || ''
+})
 const prompt = ref(''), error = ref(''), feed = ref(null), input = ref(null)
 const messages = computed(() => sessions.value[index.value] || [])
 let controller

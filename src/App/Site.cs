@@ -22,7 +22,7 @@ internal sealed class Site : IAsyncDisposable
     private readonly string[] hosts;
     public string[] Urls { get; }
     public Catalog Catalog { get; }
-    public string AiStatus => ai?.Status ?? "未启用";
+    public string AiStatus => ai == null ? "未启用" : $"{ai.ChatStatus} · {ai.Status}";
 
     public Site(Library lib, Store store)
     {

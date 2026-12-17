@@ -4,7 +4,7 @@
 
 ## 开始使用
 
-1. 从 [GitHub Releases](https://github.com/woaye168/bgd-zhiyu/releases/latest) 下载 Windows x64 ZIP，完整解压，运行 `Zhiyu.exe`。已包含 .NET 运行库，需要 Microsoft Edge WebView2 Runtime。
+1. 从 [GitHub Releases](https://github.com/woaye168/bgd-zhiyu/releases/latest) 下载 Windows x64 的 `Setup.exe`，按中文安装向导操作。已包含 .NET 运行库，需要 Microsoft Edge WebView2 Runtime。旧版 ZIP 用户请先退出旧版再安装，原知识库和配置会保留。
 2. 点击「新建知识库」，填写名称，添加文件夹或单个 `.md`、`.csv` 文件。可以调整顺序、改显示名称、停用来源。默认首页列出文档源，也可以选择一篇 Markdown。
 3. 保存后点击「启动站点」和「打开站点」。浏览器可收藏本机链接。按 `Ctrl+K` 搜索，回车跳到匹配章节。不同站点可以同时运行，退出桌面程序会停止所有站点。
 4. 用原来的编辑器或 Excel 修改源文件。开启自动刷新后，约每 3 秒检查一次变化，阅读页面随后刷新。关闭自动刷新时可用「重建索引」。删除知识库或解除绑定会保留原始文件。
@@ -21,11 +21,16 @@
 
 ## 可选 AI
 
-在应用设置中打开 AI 配置，编辑本机 `ai.json`。文件首次运行自动生成。每个知识库单独勾选 AI，配置有变化后请重启站点。语义搜索和问答只在本机链接提供。
+1. 在桌面端打开「AI 配置」，填写 OpenAI 兼容服务的基础地址（通常以 `/v1` 结尾）和密钥。回环 HTTP 服务允许留空密钥。
+2. 点「刷新模型」获取列表并选择默认模型，也可以手动输入模型 ID。选中要启用 AI 的知识库，保存后受影响的运行中站点会自动重启。
+3. 用「打开站点」进入本机地址，右下角会出现「问 AI」。局域网链接不提供问答和语义检索。已配置服务却看不到入口时，先在知识库详情点击「启用 AI」。
+
+本机配置文件 `ai.json` 会自动生成。已有的 `models` 列表继续有效，未指定默认模型时使用第一项。
 
 ```json
 {
-  "baseUrl": "https://openllm.codejoy.games/v1",
+  "baseUrl": "",
+  "defaultModel": "",
   "apiKey": "",
   "models": [],
   "embeddingDir": "D:\\local_models\\bge-m3\\onnx",
@@ -33,7 +38,9 @@
 }
 ```
 
-本地 BGE 模型使用 ONNX、对应的外部权重及 `tokenizer.json`，不随程序分发。缺少模型时可继续使用关键词搜索。向量缓存按知识库分开保存。启用远程问答需在 `models` 数组填入可用模型 ID，并通过环境变量 `ZHIYU_API_KEY` 或本机 `apiKey` 字段提供凭据。环境变量优先。请勿提交凭据。
+可直接选择已有的 ONNX 模型目录，也可下载 [BGE-M3](https://huggingface.co/BAAI/bge-m3) 和 [重排模型](https://huggingface.co/rozgo/bge-reranker-v2-m3)，各约 2.3 GB。程序在本机数据目录的 `models` 下下载，支持取消、续传和 SHA-256 校验。下载完成后保存配置。每库单独缓存向量，缺少模型时仍可全文搜索。
+
+API Key 可用环境变量 `ZHIYU_API_KEY` 提供，也可通过界面保存在本机配置中。环境变量优先。本机配置含明文密钥，请勿分享或提交。
 
 发起问答时，最近的对话、当前页片段和本库检索到的资料会发送到配置的 OpenAI 兼容服务。可选用本机回环 HTTP 或 HTTPS 服务。模型回答请对照出处核实。
 
@@ -43,14 +50,15 @@ Windows x64、PowerShell 7、Node.js 24、.NET 10 SDK。管理端使用 WinForms
 
 ```powershell
 npm ci
-./scripts/package.ps1 -Version 0.1.0
+./scripts/package.ps1 -Version 0.2.0
+node web/manager/smoke.mjs
 node web/site/smoke.mjs
 ```
 
 打包脚本自动运行双库测试，输出目录为 `artifacts`。Windows 上可继续用脚本打印的测试目录执行真实桌面联测，替换下方示例目录为本次生成的目录。
 
 ```powershell
-node scripts/desktop.mjs artifacts/0.1.0/win-x64/Zhiyu.exe artifacts/test-<id>
+node scripts/desktop.mjs artifacts/0.2.0/win-x64/Zhiyu.exe artifacts/test-<id>
 ```
 
 ## 发布新版本
@@ -59,8 +67,12 @@ node scripts/desktop.mjs artifacts/0.1.0/win-x64/Zhiyu.exe artifacts/test-<id>
 
 ```powershell
 git push origin main
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.2.1
+git push origin v0.2.1
 ```
 
-更新时关闭旧版，将新的 ZIP 解压到新目录运行，保留原有知识库配置。设置中的「查看更新」会打开 GitHub 发布页面。
+启动时自动检查一次 GitHub 公开发行版，也可以在「应用设置」中手动检查。点击主界面版本号旁的新版提示，即可下载、校验并安装。升级前程序会停止运行中的站点，安装成功后自动重启桌面端。无需登录 GitHub。
+
+## 许可证
+
+与原型项目一致，源代码采用 [GNU AGPL v3](LICENSE)。模型和第三方组件各自遵循其许可证。

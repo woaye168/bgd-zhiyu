@@ -10,22 +10,12 @@ public record AiDoc(string Id, string Title, string Text);
 
 public sealed partial class AiService : IDisposable
 {
-    private sealed class Config
-    {
-        public string BaseUrl { get; init; } = "https://openllm.codejoy.games/v1";
-        public string ApiKey { get; init; } = "";
-        public string[] Models { get; init; } = [];
-        public string EmbeddingDir { get; init; } = @"D:\local_models\bge-m3\onnx";
-        public string RerankerDir { get; init; } = @"D:\local_models\bge-reranker-v2-m3";
-    }
-
     private sealed record Passage(string Id, string Title, string Anchor, string Text)
     {
         public float[]? Vector;
         public string Input => Title + "\n" + Text;
     }
 
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly string _cacheDir;
     private readonly BgeModel? _embedding, _reranker;
     private readonly object _gate = new();
@@ -37,7 +27,9 @@ public sealed partial class AiService : IDisposable
     private readonly string? _key;
     private readonly Uri? _endpoint;
     public string[] Models { get; } = [];
-    public bool Enabled => Models.Length != 0 && !string.IsNullOrWhiteSpace(_key) && _endpoint != null;
+    public bool Enabled => _chatIssue.Length == 0;
+    private readonly string _chatIssue = "AI 配置无法读取，请检查文件格式和权限";
+    public string ChatStatus => Enabled ? $"问答已配置 · {Models[0]}" : _chatIssue;
     public string Status => _invalidConfig ? "请检查 ai.json · " + _status : _status;
 
     public static void EnsureConfig(string configPath)
@@ -53,12 +45,11 @@ public sealed partial class AiService : IDisposable
         _cacheDir = cacheDir;
         try
         {
-            EnsureConfig(configPath);
-            var config = JsonSerializer.Deserialize<Config>(File.ReadAllText(configPath), Json) ?? throw new JsonException();
-            _key = Environment.GetEnvironmentVariable("ZHIYU_API_KEY") ?? config.ApiKey;
-            Models = (config.Models ?? []).Where(m => !string.IsNullOrWhiteSpace(m)).Distinct().ToArray();
-            if (Uri.TryCreate(config.BaseUrl?.TrimEnd('/') + "/chat/completions", UriKind.Absolute, out var url) &&
-                (url.Scheme == "https" || url.Scheme == "http" && url.IsLoopback)) _endpoint = url;
+            var config = LoadConfig(configPath);
+            _key = EffectiveKey(config);
+            Models = config.Models;
+            _chatIssue = ChatIssue(config, _key);
+            if (Enabled) _endpoint = new Uri(config.BaseUrl + "/chat/completions");
             _embedding = BgeModel.Acquire(config.EmbeddingDir);
             _reranker = BgeModel.Acquire(config.RerankerDir);
         }

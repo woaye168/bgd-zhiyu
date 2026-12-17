@@ -5,7 +5,7 @@
     <OutputType>WinExe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Product>BGD · 知屿</Product>
     <Company>BGD</Company>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -15,6 +15,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
     <None Update="zhiyu.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../LICENSE" Link="Zhiyu-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../Content/Content.csproj" />
     <ProjectReference Include="../Ai/Ai.csproj" />
     <Content Include="../../dist/**/*" Link="web/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

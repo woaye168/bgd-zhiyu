@@ -12,17 +12,15 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 20
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
       - run: npm ci --no-audit --no-fund
@@ -31,11 +29,35 @@ jobs:
         run: |
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.Substring(1) } else { '0.0.0' }
           ./scripts/package.ps1 -Version $version
-      - name: Publish verified Windows package
+          ./installer/test.ps1 -Setup "artifacts/BGD-Zhiyu-v$version-win-x64-Setup.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: windows-setup
+          path: |
+            artifacts/BGD-Zhiyu-${{ github.ref_name }}-win-x64-Setup.exe
+            artifacts/BGD-Zhiyu-${{ github.ref_name }}-win-x64-Setup.exe.sha256
+          if-no-files-found: error
+          retention-days: 2
+
+  release:
+    needs: windows
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-setup
+      - name: Publish verified Windows installer
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: pwsh
+        shell: bash
         run: |
-          $files = (Get-ChildItem artifacts/*.zip*).FullName
-          gh release create $env:GITHUB_REF_NAME @files --verify-tag --title "BGD · 知屿 $env:GITHUB_REF_NAME" --generate-notes --notes 'Windows x64 · 下载 ZIP，解压至新目录后运行 Zhiyu.exe。需要 Microsoft Edge WebView2 运行时。升级前关闭旧版本，配置自动沿用。'
+          file="BGD-Zhiyu-${GITHUB_REF_NAME}-win-x64-Setup.exe"
+          sha256sum -c "$file.sha256"
+          gh release create "$GITHUB_REF_NAME" "$file" "$file.sha256" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "BGD · 知屿 $GITHUB_REF_NAME" --generate-notes \
+            --notes 'Windows x64 · 运行 Setup.exe 即可安装或升级。更新保留知识库配置，需要 Microsoft Edge WebView2 运行时。'
