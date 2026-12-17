@@ -81,7 +81,13 @@ npm ci
 
 `npm run check` 单独运行维护指引和跨端检查，已接入默认测试与发布工作流。检查识别当前 WebView2 分发写法、站点 GET/POST 路由和可确定的字段名。动态路径、展开对象及响应行为需要结合对应模块测试验证。改动分发写法时，可在 `scripts/inspect/` 调整提取规则并补充 `scripts/inspect.test.mjs` 样例。
 
-打包脚本自动运行双库测试，输出目录为 `artifacts`。桌面联测会创建临时资料，输出真实窗口截图。
+## 开发产物与提交保护
+
+临时工程放在 `artifacts/scratch/` 下按任务分开的目录。桌面联测和打包在 `artifacts/runs/` 创建独立环境，结束后回收本轮程序和测试配置，保留最近一组成功截图和三组失败诊断。安装包与摘要仍输出到 `artifacts/`，指定 `-NoArchive` 时单独保留发布目录。构建工具和旧目录不参与自动清理。
+
+`npm run clean` 预览过期诊断，`npm run clean -- --apply` 执行。`npm run clean -- --deep` 额外预览同一项目 MSBuild 清单中的部分可再生二进制和缓存，确认没有构建、调试或测试在运行后再加 `--apply`。中断的运行、手动改过的诊断、未知文件及链接都不会被递归清理。
+
+`node scripts/repository.mjs` 检查 Git 索引，包含已经暂存但尚未提交的文件。新克隆可在确认已有钩子不受影响后执行 `git config --local core.hooksPath .githooks` 启用提交前检查。提交前检查差异，私有文档和会话导出留在仓库外。安装包另在编译前检查发布目录，可用 `node scripts/publish-check.mjs <目录>` 单独核对。
 
 ## 发布新版本
 

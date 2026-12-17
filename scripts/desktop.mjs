@@ -9,7 +9,8 @@ import { once } from 'node:events'
 // Use only a generated smoke-test directory. Never open the user's normal profile.
 const exe = resolve(process.argv[2])
 const profile = resolve(process.argv[3])
-assert.match(profile, /[\\/]artifacts[\\/]test-[a-f0-9]{32}$/)
+assert.match(profile, /[\\/]artifacts[\\/]runs[\\/][a-f0-9]{32}[\\/]profile$/)
+assert.equal(exe,resolve(profile,'../build/Zhiyu.exe'))
 const libs = JSON.parse(await readFile(join(profile, 'libraries.json'), 'utf8'))
 assert.equal(libs[0].name,'战斗系统')
 let documents, checkedBoth = false, requestedModel
@@ -260,7 +261,11 @@ try {
   api.close()
   await browser?.close()
   await desktop?.close()
-  processApp.kill()
+  if (processApp.exitCode === null && processApp.signalCode === null) {
+    const exited = once(processApp,'exit')
+    processApp.kill()
+    await exited
+  }
   await writeFile(settings,originalSettings)
   await writeFile(join(profile,'libraries.json'),originalLibraries)
 }

@@ -17,7 +17,9 @@ description: 为知屿选择适合改动范围的回归测试，复现桌面、�
 | Markdown 编辑器 | `./scripts/test.ps1 -Scope Editor` 运行基本交互、混合语法往返和长文定位三组检查，包含选区、行号、媒体加载与外部重载 |
 | 桥接、网络、站点及完整联调 | `./scripts/test.ps1 -Scope Desktop` 启动隔离的 WinForms、WebView2、Edge 与本机模拟服务，打印截图目录 |
 
-默认 `./scripts/test.ps1` 运行除 Desktop 外的各组。桌面检查需要可交互的 Windows 桌面，命令会暂时监听测试站点的私网端口。使用新建的 `artifacts/test-<32位ID>` 配置，不要传用户数据目录。应用的 `--smoke` 参数要求目标目录尚不存在，失败时查看该测试目录的 `error.log`。`--preview` 只用于独立测试配置。
+默认 `./scripts/test.ps1` 运行除 Desktop 外的各组。桌面检查需要可交互的 Windows 桌面，会暂时监听测试站点的私网端口。使用 `artifacts/runs/<32位ID>/profile` 隔离配置，`--smoke` 要求目标尚不存在，`--preview` 仅打开本轮测试配置。截图和失败日志查看终端打印的诊断目录。
+
+临时工程放在 `artifacts/scratch/` 的独立子目录，用完清理自己的文件。`npm run clean` 仅预览，`-- --apply` 清理已过期的受管诊断。中断或归属不明的目录保留，避免误删正在运行的资料。
 
 混合编辑需要对比修改前后的原文，覆盖待办单字符变化、特殊片段、重复段落和跨模式编辑。真实桌面检查包含 Ctrl+G 定位往返。用户文档只用独立副本验证，不随测试或发布提交。文件列表性能要区分等待数据和主线程停顿，测量大目录首页传输条数及读取时的返回能力。
 

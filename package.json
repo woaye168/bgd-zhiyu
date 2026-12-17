@@ -5,7 +5,8 @@
   "scripts": {
     "build": "vite build",
     "inspect": "node scripts/inspect.mjs",
-    "check": "node scripts/inspect.mjs --check && node --test scripts/inspect.test.mjs"
+    "clean": "node scripts/artifacts.mjs clean",
+    "check": "node scripts/repository.mjs && node scripts/inspect.mjs --check && node --test scripts/*.test.mjs"
   },
   "dependencies": {
     "@tiptap/core": "^3.35.2",
