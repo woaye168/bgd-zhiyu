@@ -68,6 +68,12 @@ jobs:
           $shell = New-Object -ComObject WScript.Shell
           foreach ($location in 'Programs','DesktopDirectory') {
             $folder = [Environment]::GetFolderPath($location)
+            foreach ($name in 'BGD · 知屿','知屿') {
+              if (Test-Path -LiteralPath "$folder\$name.lnk") {
+                $s = $shell.CreateShortcut("$folder\$name.lnk")
+                Write-Host "[$name] target=[$($s.TargetPath)] work=[$($s.WorkingDirectory)] arguments=[$($s.Arguments)]"
+              }
+            }
             if (Test-Path -LiteralPath "$folder\BGD · 知屿.lnk") { throw "Stale shortcut in $folder" }
             $new = "$folder\知屿.lnk"
             $required = $location -eq 'Programs' -or $desktop
