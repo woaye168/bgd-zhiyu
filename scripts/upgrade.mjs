@@ -13,7 +13,8 @@ const fixture = JSON.stringify([{id:'6a369b0bf910442499062be2ed80bbfa',name:'迁
 await mkdir(profile,{recursive:true})
 await writeFile(config,fixture,{flag:'wx'})
 const proc = spawn(app,[],{stdio:'inherit',env:{...process.env,
-  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=0'}})
+  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=19382 --disable-gpu'}})
+proc.on('exit',(code,signal)=>console.log('v0.2.0 exit',code,signal))
 proc.unref()
 async function connect(version,timeout) {
   let lastError
@@ -21,9 +22,7 @@ async function connect(version,timeout) {
   while (Date.now()<end) {
     let browser
     try {
-      const file=join(profile,'WebView','EBWebView','DevToolsActivePort')
-      const port=Number((await readFile(file,'utf8')).split('\n')[0])
-      browser=await chromium.connectOverCDP(`http://127.0.0.1:${port}`,{timeout:2500})
+      browser=await chromium.connectOverCDP('http://127.0.0.1:19382',{timeout:2500})
       const page=browser.contexts()[0].pages()[0]
       await page.getByText('迁移测试',{exact:true}).first().waitFor({timeout:5000})
       const text=await page.locator('aside').innerText()

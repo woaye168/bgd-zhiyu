@@ -23,10 +23,19 @@ jobs:
           $process = Start-Process "./$name" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw 'Installation failed' }
           $runtime = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
-          if (!(Test-Path $runtime)) {
-            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile webview.exe
+          if (!(Test-Path "$runtime\*\msedgewebview2.exe")) {
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile webview.exe
             if ((Get-AuthenticodeSignature ./webview.exe).Status -ne 'Valid') { throw 'Invalid WebView installer' }
-            Start-Process ./webview.exe -ArgumentList '/silent /install' -Wait
+            $wv = Start-Process ./webview.exe -ArgumentList '/silent /install' -Wait -PassThru
+            Write-Host "WebView runtime install result $($wv.ExitCode)"
           }
+          Get-Item "$runtime\*\msedgewebview2.exe" | Select-Object FullName,Length
       - name: Click update in WebView2 and check relaunched application
         run: node scripts/upgrade.mjs
+      - name: Report test runner state
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-Process Zhiyu,msedgewebview2 -ErrorAction SilentlyContinue | Format-Table Name,Id,MainWindowTitle,Path
+          Get-ChildItem "$env:LOCALAPPDATA\BGD\Zhiyu" -ErrorAction SilentlyContinue
+          Get-WinEvent -FilterHashtable @{LogName='Application';Level=2} -MaxEvents 3 -ErrorAction SilentlyContinue | Format-List Message
