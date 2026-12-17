@@ -89,7 +89,9 @@ npm ci
 
 `npm run clean` 预览过期诊断，`npm run clean -- --apply` 执行。`npm run clean -- --deep` 额外预览同一项目 MSBuild 清单中的部分可再生二进制和缓存，确认没有构建、调试或测试在运行后再加 `--apply`。中断的运行、手动改过的诊断、未知文件及链接都不会被递归清理。
 
-`node scripts/repository.mjs` 检查 Git 索引，包含已经暂存但尚未提交的文件。新克隆可在确认已有钩子不受影响后执行 `git config --local core.hooksPath .githooks` 启用提交前检查。提交前检查差异，私有文档和会话导出留在仓库外。安装包另在编译前检查发布目录，可用 `node scripts/publish-check.mjs <目录>` 单独核对。
+新克隆会带上[提交钩子](.githooks/pre-commit)，Git 的本地启用设置不会随仓库复制。`npm ci`（启用安装脚本时）和 `npm run check` 会提示当前状态。也可运行 `npm run hooks:status` 单独查看。审阅并信任钩子后，运行 `npm run hooks:enable` 仅对当前仓库启用。若存在自定义钩子路径、其他钩子或多个工作树，该命令会保留原配置。
+
+未启用时普通提交不会自动运行本项目检查。可手动运行 `node scripts/repository.mjs` 或将它接入已有钩子。它检查 Git 索引里的文件路径和大小。提交前请核对差异，私有文档和会话导出留在仓库外。发布目录另由 `node scripts/publish-check.mjs <目录>` 检查。更多操作见[工作区整理技能](.agents/skills/workspace-hygiene/SKILL.md)。
 
 ## 发布新版本
 

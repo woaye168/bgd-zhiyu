@@ -3,10 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "prepare": "node scripts/hooks.mjs",
+    "hooks:status": "node scripts/hooks.mjs",
+    "hooks:enable": "node scripts/hooks.mjs --enable",
     "build": "vite build",
     "inspect": "node scripts/inspect.mjs",
     "clean": "node scripts/artifacts.mjs clean",
-    "check": "node scripts/repository.mjs && node scripts/inspect.mjs --check && node --test scripts/*.test.mjs"
+    "check": "node scripts/hooks.mjs && node scripts/repository.mjs && node scripts/inspect.mjs --check && node --test scripts/*.test.mjs"
   },
   "dependencies": {
     "@tiptap/core": "^3.35.2",

@@ -6,7 +6,8 @@ export function guides(root) {
   const load = file => readFileSync(join(root, file), 'utf8').replaceAll('\r\n','\n')
   const index = load('AGENTS.md')
   const folder = '.agents/skills'
-  const skills = readdirSync(join(root, folder)).filter(n => n.startsWith('zhiyu-'))
+  const skills = readdirSync(join(root, folder),{withFileTypes:true})
+    .filter(entry=>entry.isDirectory() && !entry.name.startsWith('.')).map(entry=>entry.name)
   const scopes = new Set(load('scripts/test.ps1').match(/ValidateSet\(([^)]+)\)/)?.[1].match(/\w+/g))
   const errors = [], warnings = []
   function validate(file, text) {
@@ -18,7 +19,7 @@ export function guides(root) {
     }
     for (const [,scope] of text.matchAll(/-Scope (\w+)/g))
       if (!scopes.has(scope)) errors.push(`${file} 未知测试范围 ${scope}`)
-    for (const [,name] of text.matchAll(/`(zhiyu-[a-z-]+)`/g))
+    for (const [,name] of text.matchAll(/`(zhiyu-[a-z-]+|workspace-hygiene)`/g))
       if (!skills.includes(name)) errors.push(`${file} 引用了不存在的技能 ${name}`)
   }
   validate('AGENTS.md', index)
