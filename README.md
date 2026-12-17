@@ -48,22 +48,18 @@ API Key 可用环境变量 `ZHIYU_API_KEY` 提供，也可通过界面保存在�
 
 ## 构建与验证
 
+维护者可从 [项目导航](AGENTS.md)、[架构与决策](docs/architecture.md) 和 [问答性能实测](docs/benchmark-0.3.1.md) 开始。项目技能位于 [`.agents/skills`](.agents/skills)。
+
 Windows x64、PowerShell 7、Node.js 24、.NET 10 SDK。管理端使用 WinForms + WebView2，两个 Vue 入口由 Vite 编译。Kestrel 按库提供只读站点。
 
 ```powershell
 npm ci
-dotnet run --project tests/Tools -c Release
-dotnet run --project tests/Downloads -c Release
-./scripts/package.ps1 -Version 0.3.1
-node web/manager/smoke.mjs
-node web/site/smoke.mjs
+./scripts/test.ps1
+./scripts/test.ps1 -Scope Desktop
+./scripts/package.ps1 -Version 0.3.2
 ```
 
-打包脚本自动运行双库测试，输出目录为 `artifacts`。Windows 上可继续用脚本打印的测试目录执行真实桌面联测，替换下方示例目录为本次生成的目录。
-
-```powershell
-node scripts/desktop.mjs artifacts/0.3.1/win-x64/Zhiyu.exe artifacts/test-<id>
-```
+打包脚本自动运行双库测试，输出目录为 `artifacts`。分范围测试需要 PowerShell 7.3+。桌面联测会创建临时资料，输出真实窗口截图。
 
 ## 发布新版本
 
@@ -71,8 +67,8 @@ node scripts/desktop.mjs artifacts/0.3.1/win-x64/Zhiyu.exe artifacts/test-<id>
 
 ```powershell
 git push origin main
-git tag v0.3.2
-git push origin v0.3.2
+git tag v0.3.3
+git push origin v0.3.3
 ```
 
 启动时自动检查一次 GitHub 公开发行版，也可以在「应用设置」中手动检查。点击主界面版本号旁的新版提示，即可下载、校验并安装。升级前程序会停止运行中的站点，安装成功后自动重启桌面端。无需登录 GitHub。
