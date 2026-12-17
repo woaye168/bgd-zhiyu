@@ -17,9 +17,6 @@ const name = ref(original?.name ?? '')
 const port = ref(original?.port || '')
 const home = ref(original?.home ?? '')
 const ignore = ref((original?.ignore || []).join('\n'))
-const lan = ref(original?.lan ?? false)
-const autoRefresh = ref(original?.autoRefresh ?? true)
-const ai = ref(original?.ai ?? false)
 let serial = 0
 const sources = ref((original?.sources || []).map(source => ({ ...source, key: ++serial })))
 onMounted(() => dialog.value.showModal())
@@ -63,7 +60,8 @@ async function save() {
   busy.value = true
   const data = {
     id: original?.id || '', name: name.value.trim(), port: Number(port.value || 0),
-    home: home.value, lan: lan.value, autoRefresh: autoRefresh.value, ai: ai.value,
+    home: home.value, lan: original?.lan ?? false, autoRefresh: original?.autoRefresh ?? true,
+    ai: original?.ai ?? true, preferredAdapter: original?.preferredAdapter ?? '',
     ignore: ignore.value.split('\n').map(line => line.trim()).filter(Boolean),
     sources: sources.value.map(({ id, name, path, enabled }) => ({ id, name: name.trim(), path, enabled }))
   }
@@ -120,12 +118,6 @@ async function save() {
             <button type="button" @click="pick('home')"><FolderOpen />选择 Markdown</button>
           </div>
           <label>忽略规则<textarea v-model="ignore" rows="2" placeholder="每行一条规则" spellcheck="false"></textarea></label>
-          <div class="toggle-group">
-            <label><input v-model="autoRefresh" type="checkbox" role="switch" />自动刷新</label>
-            <label><input v-model="lan" type="checkbox" role="switch" />局域网访问</label>
-            <label><input v-model="ai" type="checkbox" role="switch" />AI 问答</label>
-          </div>
-          <p v-if="lan" class="hint">开启后，同一局域网内的其他设备可以访问本站。</p>
         </fieldset>
       </div>
       <footer class="row">

@@ -1,145 +1,227 @@
 <script setup>
-import { computed, ref, onUnmounted, nextTick, watch } from 'vue'
-import { Sparkles, X, Send, Square, Trash2, Plus, History } from 'lucide-vue-next'
-import { link, load, save } from './library.js'
-import { render, diagrams } from './markdown.js'
+import { computed, ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import { Sparkles, X, ArrowUp, ArrowDown, Square, Trash2, Plus, History, Check, ChevronDown, Download, Maximize, Minimize, MoveVertical, List, BookOpen } from 'lucide-vue-next'
+import { load, save } from './library.js'
+import { streamChat, exportMarkdown } from './chat.js'
+import ChatMessage from './ChatMessage.vue'
+import './chat.css'
 
-const props = defineProps({ library: Object, page: Object, dark: Boolean })
+const props = defineProps({ library:Object, page:Object, dark:Boolean })
 const key = 'zhiyu:chat:' + props.library.id
-const sessions = ref(load(key, []))
-const index = ref(0), open = ref(false), listing = ref(false), busy = ref(false)
-const model = ref(props.library.models?.[0] || '')
+const sessions = ref(load(key, []).filter(s => s.length))
+const index = ref(0), open = ref(false), busy = ref(false), size = ref(''), popup = ref('')
+const model = ref(load(key + ':model',''))
 watch(() => props.library.models, (models, previous) => {
-  if (models[0] !== previous[0] || !models.includes(model.value)) model.value = models[0] || ''
+  if ((previous && models[0] !== previous[0]) || !models.includes(model.value)) model.value = models[0] || ''
+}, { immediate:true })
+watch(model, value => save(key + ':model', value))
+const draft = ref(''), warning = ref(''), elapsed = ref(0), confirm = ref(null)
+const feed = ref(null), input = ref(null), thread = ref(null), following = ref(true)
+const empty = []
+const messages = computed(() => sessions.value[index.value] || empty)
+const questions = computed(() => messages.value.flatMap((m,i) => m.role === 'user' ? [{i, text:m.content}] : []))
+const paths = computed(() => new Map(props.library.docs.map(d => [d.id,d.path])))
+const drafts = new WeakMap()
+let controller, timer
+const observer = new ResizeObserver(() => { if (following.value) bottom() })
+watch(thread, el => { observer.disconnect(); if (el) observer.observe(el) }, { flush:'post' })
+function bottom() {
+  following.value = true
+  if (feed.value) feed.value.scrollTop = feed.value.scrollHeight
+}
+function onScroll() {
+  const el = feed.value
+  following.value = el.scrollHeight - el.clientHeight - el.scrollTop < 36
+}
+function jump(i) {
+  popup.value = ''
+  const target = thread.value.querySelector(`[data-pos="${i}"]`)
+  feed.value.scrollTop += target.getBoundingClientRect().top - feed.value.getBoundingClientRect().top - 14
+  onScroll()
+}
+function source(event) {
+  if (event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (size.value === 'full') size.value = ''
+  if (window.innerWidth <= 900) open.value = false
+}
+function toggle(name) { popup.value = popup.value === name ? '' : name }
+function dismiss(event) {
+  if (!event.target.closest('.chat .menu, .chat .dock, .chat .confirm')) popup.value = ''
+}
+function escape(e) {
+  if (e.key !== 'Escape' || !open.value || document.querySelector('.viewer, .finder')) return
+  if (confirm.value) confirm.value = null
+  else if (popup.value) popup.value = ''
+  else if (size.value) size.value = ''
+  else open.value = false
+}
+onMounted(() => {
+  document.addEventListener('pointerdown', dismiss)
+  document.addEventListener('keydown', escape)
 })
-const prompt = ref(''), error = ref(''), feed = ref(null), input = ref(null)
-const messages = computed(() => sessions.value[index.value] || [])
-let controller
-onUnmounted(() => controller?.abort())
-function persist() { if (!save(key, sessions.value)) error.value = '浏览器未能保存会话，请检查本地存储空间。' }
+onUnmounted(() => {
+  document.removeEventListener('pointerdown', dismiss)
+  document.removeEventListener('keydown', escape)
+  controller?.abort()
+  clearInterval(timer)
+  observer.disconnect()
+})
+function persist() {
+  warning.value = save(key,sessions.value) ? '' : '本地存储空间不足，请导出会话后清理历史记录。'
+}
 function select(i) {
-  listing.value = false
-  error.value = ''
+  if (draft.value) drafts.set(messages.value, draft.value)
+  else drafts.delete(messages.value)
   index.value = i
-  nextTick(() => {
-    input.value?.focus()
-    if (feed.value) { feed.value.scrollTop = feed.value.scrollHeight; diagrams(feed.value, props.dark) }
-  })
+  draft.value = drafts.get(messages.value) || ''
+  popup.value = ''
+  following.value = true
+  nextTick(() => { bottom(); input.value?.focus({preventScroll:true}) })
 }
 function remove(i) {
-  sessions.value.splice(i, 1)
-  index.value = 0
-  persist()
+  confirm.value = { text:'删除整段历史会话？', run() {
+    drafts.delete(sessions.value[i])
+    sessions.value.splice(i,1)
+    if (index.value === i) { index.value = -1; draft.value = '' }
+    else if (index.value > i) index.value--
+    persist()
+  } }
+}
+function change(i, mode) {
+  const actions = { restore:'退回该问题到输入框并删除后续内容？', remove:'删除该问题及后续全部消息？', retry:'重试会替换该回答并移除后续消息，继续吗？' }
+  confirm.value = { text:actions[mode], run() {
+    const pos = mode === 'retry' ? i - 1 : i
+    const question = messages.value[pos]
+    if (!question || question.role !== 'user') return
+    messages.value.splice(pos)
+    if (!messages.value.length) { sessions.value.splice(index.value,1); index.value = -1 }
+    if (mode === 'restore') draft.value = [question.content,draft.value].filter(Boolean).join('\n')
+    persist()
+    if (mode === 'retry') send(question.content, question.docId)
+    else nextTick(() => { bottom(); input.value?.focus() })
+  } }
 }
 function enter(event) {
   if (event.shiftKey || event.isComposing) return
   event.preventDefault()
   send()
 }
-async function send() {
-  const content = prompt.value.trim()
+async function send(retry, docId = props.page?.id || '') {
+  const content = retry ?? draft.value.trim()
   if (!content || busy.value) return
-  if (!sessions.value[index.value]) { sessions.value.unshift([]); index.value = 0 }
-  const history = messages.value
-  history.push({ role:'user', content })
-  const body = JSON.stringify({ docId:props.page?.id || '', model:model.value,
-    messages:history.filter(m => m.content).map(({role,content}) => ({ role, content })) })
-  history.push({ role:'assistant', content:'', sources:[] })
-  const answer = history.at(-1)
-  prompt.value = error.value = ''
-  busy.value = true
-  controller = new AbortController()
-  function update(line) {
-    if (!line.trim()) return
-    const item = JSON.parse(line)
-    if (item.error) throw new Error(item.error)
-    if (item.text) answer.content += item.text
-    if (item.sources) answer.sources = item.sources
-    nextTick(() => { if (feed.value) feed.value.scrollTop = feed.value.scrollHeight })
+  if (!retry) drafts.delete(messages.value)
+  if (index.value !== 0 || !sessions.value[0]) {
+    const existing = sessions.value[index.value] ? sessions.value.splice(index.value,1)[0] : []
+    sessions.value.unshift(existing)
+    index.value = 0
   }
-  try {
-    const response = await fetch('/api/chat', { method:'POST', headers:{'Content-Type':'application/json'}, body, signal:controller.signal })
-    if (!response.ok) throw new Error((await response.text()).slice(0, 300) || '问答服务暂不可用')
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
-    let rest = ''
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      const lines = (rest + value).split('\n')
-      rest = lines.pop()
-      lines.forEach(update)
+  const history = messages.value
+  history.push({ role:'user', content, docId })
+  const body = { docId, model:model.value,
+    messages:history.filter(m => m.content?.trim()).map(({role,content}) => ({ role, content })) }
+  history.push({ role:'assistant', content:'', sources:[], tools:[], stage:'正在连接', model:model.value })
+  const answer = history.at(-1)
+  if (!retry) draft.value = ''
+  popup.value = ''
+  busy.value = true
+  nextTick(bottom)
+  const start = Date.now()
+  elapsed.value = 0
+  timer = setInterval(() => elapsed.value = Math.floor((Date.now()-start)/1000), 1000)
+  controller = new AbortController()
+  // Batch token bursts into one DOM update per frame. Drain synchronously on stop or EOF.
+  let pending = '', frame = 0
+  function flush() { answer.content += pending; pending = ''; frame = 0 }
+  function update(item) {
+    if (item.stage) answer.stage = item.stage
+    if (item.tool) {
+      const { id,name,status,summary } = item.tool
+      const tool = answer.tools.find(t => t.id === id)
+      if (tool) Object.assign(tool,{name,status,summary})
+      else answer.tools.push({id,name,status,summary})
     }
-    update(rest)
-    if (!answer.content) error.value = '模型没有返回回答'
-  } catch (e) { error.value = e.name === 'AbortError' ? '已停止生成' : e.message }
+    if (item.text) {
+      answer.stage = '正在生成回答'
+      pending += item.text
+      if (!frame) frame = requestAnimationFrame(flush)
+    }
+    if (item.sources) answer.sources = item.sources
+  }
+  try { await streamChat(body, controller.signal, update) }
+  catch (e) { answer.error = controller.signal.aborted ? '已停止生成' : e.message }
   finally {
+    cancelAnimationFrame(frame)
+    flush()
+    clearInterval(timer)
+    if (!answer.content.trim() && !answer.error) answer.error = '模型没有返回回答，请重试。'
+    answer.elapsed = Math.floor((Date.now()-start)/1000)
+    delete answer.stage
     busy.value = false
-    if (!answer.content) history.pop()
     persist()
-    await nextTick()
-    if (feed.value) diagrams(feed.value, props.dark)
   }
 }
 </script>
 
 <template>
-  <button v-if="!open" class="ask" aria-label="AI 问答" @click="open=true; select(index)"><Sparkles :size="21"/> 问 AI</button>
-  <section v-else class="chat" aria-label="知识库问答">
-    <div class="toolbar"><Sparkles :size="17"/><strong>知识库问答</strong>
-      <button title="新对话" :disabled="busy" @click="select(-1)"><Plus :size="18"/></button>
-      <button title="历史会话" :disabled="busy" @click="listing ? select(index) : listing=true"><History :size="18"/></button>
-      <button title="关闭问答" @click="open=false"><X :size="18"/></button>
-    </div>
-    <div v-if="listing" class="feed">
-      <p v-if="!sessions.length">暂无会话</p>
-      <div v-for="(session,i) in sessions" :key="i" class="session">
-        <button @click="select(i)">{{session[0]?.content}}</button><button title="删除会话" @click="remove(i)"><Trash2 :size="15"/></button>
-      </div>
-    </div>
-    <template v-else>
-      <div ref="feed" class="feed">
-        <p v-if="!messages.length">{{page ? `正在阅读《${page.title}》` : library.name}}，想了解什么？</p>
-        <div v-for="(item,i) in messages" :key="i" :class="item.role">
-          <template v-if="item.role==='user'">{{item.content}}</template>
-          <template v-else>
-            <div v-if="item.content" v-memo="[item.content]" class="markdown" v-html="render(item.content).html"></div><p v-else>正在查找相关资料…</p>
-            <a v-for="(source,n) in item.sources" :key="n" :href="link(source.id,source.anchor)" @click="open=false">[{{n+1}}] {{source.title}}</a>
-          </template>
-        </div>
-        <p v-if="error" role="alert">{{error}}</p>
-      </div>
-      <div class="compose">
-        <textarea ref="input" v-model="prompt" rows="2" placeholder="向当前知识库提问…" @keydown.enter="enter"></textarea>
-        <div><select v-if="library.models.length" v-model="model" aria-label="选择模型" :disabled="busy"><option v-for="entry in library.models" :key="entry">{{entry}}</option></select>
-          <button v-if="busy" aria-label="停止生成" @click="controller.abort()"><Square :size="16"/></button>
-          <button v-else aria-label="发送" :disabled="!prompt.trim()" @click="send"><Send :size="17"/></button>
+  <button v-if="!open" class="ask" aria-label="AI 问答" @click="open=true; select(index)"><Sparkles :size="19"/> 问 AI</button>
+  <section v-else class="chat" :class="size" aria-label="知识库问答">
+    <div class="toolbar">
+      <div class="menu models">
+        <button title="选择模型" :aria-expanded="popup==='models'" :disabled="busy" @click="toggle('models')"><Sparkles :size="16"/><b>{{model || '知识库问答'}}</b><ChevronDown :size="14"/></button>
+        <div v-if="popup==='models'" class="popover">
+          <button v-for="entry in library.models" :key="entry" :class="{selected:model===entry}" @click="model=entry;popup=''">{{entry}}<Check v-if="model===entry" :size="15"/></button>
         </div>
       </div>
-    </template>
+      <button title="新对话" :disabled="busy" @click="select(-1)"><Plus/></button>
+      <div class="menu">
+        <button title="历史会话" :aria-expanded="popup==='history'" :disabled="busy" @click="toggle('history')"><History/></button>
+        <div v-if="popup==='history'" class="popover history">
+          <strong>{{sessions.length ? '历史会话' : '暂无历史会话'}}</strong>
+          <div v-for="(session,i) in sessions" :key="i" class="session" :class="{selected:i===index}">
+            <button :title="session[0]?.content" @click="select(i)">{{session[0]?.content}}</button>
+            <button title="删除会话" @click="remove(i)"><Trash2 :size="14"/></button>
+          </div>
+        </div>
+      </div>
+      <button title="导出 Markdown" :disabled="busy || !messages.length" @click="exportMarkdown(library.name,messages)"><Download/></button>
+      <button class="resize" :title="size==='tall'?'还原浮窗':'拉高窗口'" @click="size=size==='tall'?'':'tall'"><MoveVertical/></button>
+      <button class="resize" :title="size==='full'?'还原浮窗':'全屏'" @click="size=size==='full'?'':'full'"><Minimize v-if="size==='full'"/><Maximize v-else/></button>
+      <button title="关闭问答" @click="open=false; popup='' "><X/></button>
+    </div>
+    <div class="conversation">
+      <div v-if="questions.length>1" class="dock" @pointerenter="e=>{if(e.pointerType==='mouse')popup='dock'}" @pointerleave="e=>{if(e.pointerType==='mouse' && popup==='dock')popup=''}">
+        <button title="问题导航" :aria-expanded="popup==='dock'" @click="($event.pointerType === 'mouse') ? popup='dock' : toggle('dock')">
+          <List v-if="questions.length>18" :size="16"/><template v-else><i v-for="q in questions" :key="q.i"></i></template>
+        </button>
+        <div v-if="popup==='dock'" class="popover">
+          <button v-for="(q,n) in questions" :key="q.i" @click="jump(q.i)"><b>{{n+1}}</b><span>{{q.text}}</span></button>
+        </div>
+      </div>
+      <div ref="feed" class="feed" @scroll="onScroll">
+        <div v-if="!messages.length" class="empty">
+          <Sparkles :size="28"/><strong>想了解什么？</strong>
+          <span>{{page ? `正在阅读《${page.title}》` : library.name}}</span>
+          <button v-if="page" @click="draft='请概括当前文档的关键内容。';input.focus()">概括当前文档</button>
+        </div>
+        <div ref="thread" class="thread" :key="index">
+          <ChatMessage v-for="(item,i) in messages" :key="i" :data-pos="i" :item="item" :paths="paths" :dark="dark"
+            :busy="busy" :active="busy && i===messages.length-1" :elapsed="i===messages.length-1 ? elapsed : 0"
+            @remove="change(i,'remove')" @restore="change(i,'restore')" @retry="change(i,'retry')" @source="source"/>
+        </div>
+      </div>
+      <button v-if="!following" class="bottom" title="回到最新消息" @click="bottom"><ArrowDown :size="17"/></button>
+    </div>
+    <div v-if="warning" role="alert">{{warning}}</div>
+    <div class="compose">
+      <textarea ref="input" v-model="draft" rows="2" placeholder="向当前知识库提问…" @keydown.enter="enter"></textarea>
+      <div>
+        <BookOpen :size="14"/><span :title="page?.path">{{page?.title || library.name}}</span>
+        <button v-if="busy" aria-label="停止生成" @click="controller.abort()"><Square :size="14" fill="currentColor"/></button>
+        <button v-else aria-label="发送" :disabled="!draft.trim()" @click="send()"><ArrowUp :size="18"/></button>
+      </div>
+    </div>
+    <div v-if="confirm" class="confirm" @click.self="confirm=null">
+      <div role="alertdialog" aria-modal="true"><p>{{confirm.text}}</p><button @click="confirm=null">取消</button><button @click="confirm.run();confirm=null">确认</button></div>
+    </div>
   </section>
 </template>
-
-<style scoped>
-.chat,.ask { position:fixed; bottom:22px; right:22px; z-index:19; box-shadow:var(--shadow); display:flex }
-.ask { align-items:center; gap:7px; background:var(--accent); color:var(--bg); font-weight:600; padding:13px 17px; border-radius:30px }
-.chat { width:min(420px,96vw); height:min(680px,88dvh); border:1px solid var(--line); border-radius:20px; background:var(--bg); flex-direction:column; overflow:hidden }
-.toolbar,.session,.compose div { display:flex; align-items:center; gap:12px }
-.toolbar { border-bottom:1px solid var(--line); padding:17px }
-.toolbar strong { flex:1 }
-.chat button { display:flex; padding:4px }
-.chat button:hover,.assistant a { color:var(--accent) }
-.chat button:disabled { opacity:.4 }
-.feed { flex:1; overflow:auto; padding:16px; overflow-wrap:anywhere; font-size:14px }
-.feed p { color:var(--muted) }
-.session button:first-child { flex:1; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; display:block; text-align:left; padding-block:12px }
-.user { white-space:pre-wrap; background:var(--tint); width:fit-content; margin-left:auto; max-width:91%; padding:10px 14px; border-radius:14px 14px 3px 14px }
-.assistant { margin:14px 0 24px }
-.assistant a { display:block; font-size:13px; margin-top:6px }
-.compose { margin:12px; padding:12px; border:1px solid var(--line); border-radius:14px; background:var(--soft) }
-.compose div { justify-content:space-between }
-.compose textarea,select { outline:none; border:0; background:transparent; color:inherit; resize:none; width:100% }
-.compose select { max-width:80%; font-size:12px }
-.compose button { background:var(--accent); color:var(--bg); border-radius:9px; padding:9px; margin-left:auto }
-.compose button:hover { color:white }
-@media(max-width:600px){.chat { right:2vw; bottom:2vw }.ask { right:12px; bottom:12px }}
-</style>

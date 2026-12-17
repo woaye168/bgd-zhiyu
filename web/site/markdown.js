@@ -10,7 +10,7 @@ const escape = md.utils.escapeHtml
 md.renderer.rules.fence = (tokens, i) => {
   const { content, info } = tokens[i]
   const language = info.trim().split(/\s+/)[0]
-  if (language === 'mermaid') return `<div class="diagram"><pre>${escape(content)}</pre></div>`
+  if (/^(mermaid|mmd)$/i.test(language)) return `<div class="diagram"><pre>${escape(content)}</pre></div>`
   const html = hljs.getLanguage(language) ? hljs.highlight(content, { language }).value : escape(content)
   return `<div class="code"><small>${escape(language)}</small><button class="copy">复制</button><pre><code>${html}</code></pre></div>`
 }
@@ -75,7 +75,9 @@ export async function diagrams(root, dark) {
     const seq = 'diagram' + sequence++
     node.dataset.seq = seq
     try {
-      const result = await mermaid.render(seq, text)
+      const themed = text.replace(/\bmmdaccentline\b/g, dark ? '#94baff' : '#3459bd')
+        .replace(/\bmmdaccent\b/g, dark ? '#27355a' : '#e9efff')
+      const result = await mermaid.render(seq, themed)
       if (node.dataset.seq !== seq) continue
       node.innerHTML = DOMPurify.sanitize(result.svg, { USE_PROFILES: { svg: true, svgFilters: true },
         FORBID_TAGS: ['a', 'image', 'foreignObject'], ADD_ATTR: ['dominant-baseline'] })
@@ -85,13 +87,17 @@ export async function diagrams(root, dark) {
 }
 
 export async function copy(text) {
-  try { await navigator.clipboard.writeText(text) } catch {
+  let timer
+  try {
+    await Promise.race([navigator.clipboard.writeText(text), new Promise((_, reject) => { timer = setTimeout(reject, 1000) })])
+  } catch {
     const input = document.createElement('textarea')
+    const active = document.activeElement
+    input.style.cssText = 'position:fixed;opacity:0;top:0;left:0'
     input.value = text
     document.body.append(input)
     input.select()
-    const ok = document.execCommand('copy')
-    input.remove()
-    if (!ok) throw new Error('复制失败')
-  }
+    try { if (!document.execCommand('copy')) throw new Error('复制失败') }
+    finally { input.remove(); active?.focus({preventScroll:true}) }
+  } finally { clearTimeout(timer) }
 }

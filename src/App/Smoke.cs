@@ -18,6 +18,8 @@ internal static class Smoke
         try {
             await TestUpdates(directory);
             var store = new Store(directory);
+            // Avoid loading any existing BGE weights in an installer self-test.
+            File.WriteAllText(store.AiPath,"""{"embeddingDir":"","rerankerDir":"","models":[]}""");
             var shared = Directory.CreateDirectory(Path.Combine(directory,"游戏设计")).FullName;
             var page = Path.Combine(shared,"README.md");
             var csv = Path.Combine(shared,"属性.csv");
@@ -27,10 +29,11 @@ internal static class Smoke
             File.WriteAllText(extra, "# 迭代计划\n仅第二个知识库可见");
             File.WriteAllText(Path.Combine(shared,"忽略.md"), "不应出现");
             var a = new Library { Name="战斗系统", Sources=[new Source("","策划文档",shared)], Home=page, Ignore=["忽略.md"] }.Normalize([]);
-            var b = new Library { Name="项目资料", Sources=[new Source("","数值配置",csv),new Source("","计划",extra)] }.Normalize([a]);
+            var b = new Library { Name="项目资料", Ai=false, Sources=[new Source("","数值配置",csv),new Source("","计划",extra)] }.Normalize([a]);
             store.Commit([a,b]);
             var saved = new Store(directory).Items;
             Check(saved.Count == 2 && saved[1].Port == b.Port && a.Port != b.Port,"配置或端口错误");
+            Check(saved[0].Ai && !saved[1].Ai, "新库默认启用 AI，已关闭的库应保留原值");
             await using var second = new Site(saved[1],store);
             await second.StartAsync();
             using var http = new HttpClient(new HttpClientHandler { UseProxy=false });
@@ -48,6 +51,23 @@ internal static class Smoke
                 var otherId = second.Catalog.Docs.Single(x => x.Title=="迭代计划").Id;
                 Check((await http.GetAsync(url+"api/doc?id="+otherId)).StatusCode==HttpStatusCode.NotFound,"文档未隔离");
                 Check((await http.GetStringAsync(url+"api/search?q=迭代计划"))=="[]","搜索范围错误");
+                var snapshot = first.Catalog.Revision;
+                await first.ApplyAsync(a with { Lan=true, AutoRefresh=false });
+                Check(first.Urls[0]==url && first.Catalog.Revision==snapshot, "开启局域网意外重启了本地站点");
+                var lanLinks = first.Urls.Skip(1).ToArray();
+                foreach (var link in lanLinks) {
+                    var lan = JsonSerializer.Deserialize<JsonElement>(await http.GetStringAsync(link+"api/library"));
+                    Check(!lan.GetProperty("semantic").GetBoolean() && !lan.GetProperty("ai").GetBoolean(), "局域网权限错误");
+                }
+                await first.ApplyAsync(a with { Ai=false, AutoRefresh=false });
+                Check(first.Urls.Length==1 && first.Catalog.Revision==snapshot && !first.Catalog.AutoRefresh,"关闭局域网或 AI 后快照被替换");
+                Check((await http.GetAsync(url+"api/semantic?q=test")).StatusCode==HttpStatusCode.NotFound,"AI 服务未停止");
+                foreach (var link in lanLinks) {
+                    try { await http.GetAsync(link); throw new InvalidOperationException("局域网监听未关闭"); }
+                    catch (HttpRequestException) { }
+                }
+                await first.ApplyAsync(a);
+                Check(first.Catalog.AutoRefresh && first.Catalog.Revision==snapshot && first.Urls[0]==url,"自动刷新恢复失败");
                 File.AppendAllText(page,"\n新增段落\n");
                 await first.RebuildAsync();
                 Check((await http.GetStringAsync(url+"api/search?q=新增段落"))!="[]","重建索引失败");

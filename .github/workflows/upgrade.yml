@@ -1,0 +1,32 @@
+name: Verify public upgrade
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - name: Install previously released v0.2.0 on a clean runner
+        shell: pwsh
+        run: |
+          $name = 'BGD-Zhiyu-v0.2.0-win-x64-Setup.exe'
+          Invoke-WebRequest "https://github.com/woaye168/bgd-zhiyu/releases/download/v0.2.0/$name" -OutFile $name
+          if ((Get-FileHash $name).Hash -ne '3d247c84ca5f972454f978f0c97fcf34fc07d1cc620df611cfc41136b7b62e5d') { throw 'Old installer checksum failed' }
+          $process = Start-Process "./$name" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Installation failed' }
+          $runtime = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
+          if (!(Test-Path $runtime)) {
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile webview.exe
+            if ((Get-AuthenticodeSignature ./webview.exe).Status -ne 'Valid') { throw 'Invalid WebView installer' }
+            Start-Process ./webview.exe -ArgumentList '/silent /install' -Wait
+          }
+      - name: Click update in WebView2 and check relaunched application
+        run: node scripts/upgrade.mjs

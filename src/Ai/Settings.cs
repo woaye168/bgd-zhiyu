@@ -57,7 +57,20 @@ public sealed partial class AiService
     }
 
     private static bool ModelPresent(string path) => Path.IsPathFullyQualified(path) &&
-        File.Exists(Path.Combine(path, "model.onnx")) && File.Exists(Path.Combine(path, "tokenizer.json"));
+        File.Exists(Path.Combine(path, "model.onnx")) && File.Exists(Path.Combine(path, "tokenizer.json")) &&
+        (new FileInfo(Path.Combine(path,"model.onnx")).Length > 100_000_000 ||
+         File.Exists(Path.Combine(path,"model.onnx_data")) || File.Exists(Path.Combine(path,"model.onnx.data")));
+
+    public static void SetModelDirectory(string configPath, string kind, string path)
+    {
+        if (!ModelPresent(path)) throw new InvalidDataException("下载的模型目录不完整");
+        var config = ReadForEdit(configPath);
+        WriteConfig(configPath, kind switch {
+            "embedding" => config with { EmbeddingDir = path },
+            "reranker" => config with { RerankerDir = path },
+            _ => throw new ArgumentException("未知模型类型")
+        });
+    }
 
     public static object ReadSettings(string configPath)
     {
@@ -106,6 +119,11 @@ public sealed partial class AiService
             Models = models, DefaultModel = models.FirstOrDefault() ?? "",
             EmbeddingDir = Field(data, "embeddingDir").Trim(), RerankerDir = Field(data, "rerankerDir").Trim()
         };
+        WriteConfig(configPath,updated);
+    }
+
+    private static void WriteConfig(string configPath, Config updated)
+    {
         var tmp = configPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try {
             File.WriteAllText(tmp, JsonSerializer.Serialize(updated, Json));

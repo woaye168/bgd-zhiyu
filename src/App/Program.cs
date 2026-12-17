@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
@@ -40,12 +41,14 @@ internal sealed class Dashboard : Form
     private readonly SemaphoreSlim gate = new(1);
     private const string ManagerUrl = "https://zhiyu.invalid/manager/index.html";
     private bool closing, finished;
+    private Adapter[] adapters = Adapter.Discover();
 
     public Dashboard(Store store)
     {
         this.store = store;
         updates = new Updates(store.Root, Assembly.GetExecutingAssembly().GetName().Version!, Close);
         downloads = new ModelDownload(Path.Combine(store.Root, "models"));
+        downloads.Completed += OnModelReady;
         Text = "BGD · 知屿";
         BackColor = Color.White;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -72,6 +75,7 @@ internal sealed class Dashboard : Form
             web.NavigationStarting += (_,args) => args.Cancel = args.Uri != ManagerUrl;
             web.NewWindowRequested += (_,args) => args.Handled = true;
             web.WebMessageReceived += Receive;
+            NetworkChange.NetworkAddressChanged += NetworkChanged;
             web.Navigate(ManagerUrl);
             _ = updates.CheckAsync();
         } catch (Exception ex) {
@@ -87,7 +91,7 @@ internal sealed class Dashboard : Form
         var msg = JsonSerializer.Deserialize<JsonElement>(e.WebMessageAsJson);
         if (!msg.TryGetProperty("id", out var id)) return;
         var action = msg.GetProperty("action").GetString();
-        bool serialized = action is not ("aiModels" or "modelProgress" or "updateStatus");
+        bool serialized = action is not ("aiProbe" or "aiModels" or "modelProgress" or "updateStatus");
         if (serialized) await gate.WaitAsync();
         object? result = null;
         string? error = null;
@@ -97,10 +101,34 @@ internal sealed class Dashboard : Form
             result = await DispatchAsync(action, data);
         } catch (Exception ex) {
             error = ex.Message;
-            store.Log(action is "aiModels" or "aiSave" ? "AI 配置操作失败" : error);
+            store.Log(action is "aiModels" or "aiSave" or "aiProbe" ? "AI 配置操作失败" : error);
         } finally { if (serialized) gate.Release(); }
         if (!closing) view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {id, result, error}, Store.Json));
     }
+
+    private void PostChange(Func<Task> change)
+    {
+        if (closing || !IsHandleCreated) return;
+        try {
+            BeginInvoke(async () => {
+                await gate.WaitAsync();
+                try { if (!closing) await change(); }
+                catch (Exception ex) { store.Log(ex.Message); }
+                finally { gate.Release(); }
+            });
+        } catch (InvalidOperationException) when (closing) { }
+    }
+
+    private void NetworkChanged(object? sender, EventArgs e) => PostChange(async () => {
+        adapters = Adapter.Discover();
+        foreach (var site in sites.Values) await site.NetworkAsync(adapters);
+    });
+
+    private void OnModelReady(string kind, string path) => PostChange(() => {
+        AiService.SetModelDirectory(store.AiPath, kind, path);
+        foreach (var site in sites.Values) site.ReloadAi();
+        return Task.CompletedTask;
+    });
 
     private async Task Start(Library lib)
     {
@@ -135,6 +163,8 @@ internal sealed class Dashboard : Form
         if (closing) return;
         closing = true;
         Enabled = false;
+        NetworkChange.NetworkAddressChanged -= NetworkChanged;
+        downloads.Completed -= OnModelReady;
         shutdown.Cancel();
         downloads.Dispose();
         updates.Dispose();
@@ -157,6 +187,7 @@ internal sealed class Dashboard : Form
                     libraries = store.Items.Select(x => {
                         sites.TryGetValue(x.Id, out var s);
                         return new { x.Id, x.Name, x.Port, x.Lan, x.Ai, x.AutoRefresh, x.Home, x.Ignore, x.Sources,
+                            x.PreferredAdapter, adapters, networkStatus = s?.NetworkStatus ?? "",
                             running = s != null, urls = s?.Urls ?? [], count = s?.Catalog.Docs.Count ?? 0,
                             status = s?.Catalog.Status ?? "已停止", aiStatus = s?.AiStatus ?? "" };
                     }).ToArray()
@@ -182,17 +213,14 @@ internal sealed class Dashboard : Form
             case "dataFolder": Open(store.Root); return null;
             case "logs": Open(store.LogPath); return null;
             case "aiGet": return AiService.ReadSettings(store.AiPath);
+            case "aiProbe": return await AiService.ProbeAsync(store.AiPath,data,shutdown.Token);
             case "aiModels": return await AiService.FetchModelsAsync(store.AiPath, data, shutdown.Token);
             case "aiSave": {
                 var enabled = data.GetProperty("enabledIds").EnumerateArray().Select(id => id.GetString()).ToHashSet();
-                var changed = store.Items.Where(x => sites.ContainsKey(x.Id) && (x.Ai || enabled.Contains(x.Id)))
-                    .Select(x => x.Id).ToHashSet();
                 AiService.SaveSettings(store.AiPath, data);
                 store.Commit(store.Items.Select(x => x with { Ai = enabled.Contains(x.Id) }).ToList());
-                foreach (var lib in store.Items.Where(x => changed.Contains(x.Id))) {
-                    await Stop(lib.Id);
-                    await Start(lib);
-                }
+                foreach (var lib in store.Items)
+                    if (sites.TryGetValue(lib.Id,out var active)) await active.ApplyAsync(lib,true);
                 return null;
             }
             case "modelDownload": downloads.Start(Field("kind")); return null;
@@ -218,6 +246,19 @@ internal sealed class Dashboard : Form
         }
         var item = store.Items.Single(x => x.Id == Field("id"));
         switch (action) {
+            case "toggle": {
+                var raw = data.GetProperty("value");
+                var changed = Field("field") switch {
+                    "ai" => item with { Ai = raw.GetBoolean() },
+                    "lan" => item with { Lan = raw.GetBoolean() },
+                    "autoRefresh" => item with { AutoRefresh = raw.GetBoolean() },
+                    "preferredAdapter" => item with { PreferredAdapter = raw.GetString() ?? "" },
+                    _ => throw new ArgumentException("未知的站点设置")
+                };
+                store.Commit(store.Items.Select(x => x.Id == changed.Id ? changed : x).ToList());
+                if (sites.TryGetValue(item.Id, out var site)) await site.ApplyAsync(changed);
+                break;
+            }
             case "delete": await Stop(item.Id); store.Commit(store.Items.Where(x => x != item).ToList()); break;
             case "start": await Start(item); break;
             case "stop": await Stop(item.Id); break;

@@ -23,7 +23,7 @@ public sealed partial class Catalog : IDisposable
     private readonly SemaphoreSlim _gate = new(1);
     private readonly CancellationTokenSource _stop = new();
     private readonly CancellationToken _lifetime;
-    private readonly bool _autoRefresh;
+    private volatile bool _autoRefresh;
     private int _started;
     private int _disposed;
 
@@ -47,8 +47,10 @@ public sealed partial class Catalog : IDisposable
     public async Task RefreshAsync(bool force, CancellationToken ct)
     {
         await RefreshCoreAsync(force, ct).ConfigureAwait(false);
-        if (_autoRefresh && Interlocked.Exchange(ref _started, 1) == 0) _ = PollAsync();
+        if (Interlocked.Exchange(ref _started, 1) == 0) _ = PollAsync();
     }
+
+    public bool AutoRefresh { get => _autoRefresh; set => _autoRefresh = value; }
 
     private async Task<bool> RefreshCoreAsync(bool force, CancellationToken ct)
     {
@@ -72,6 +74,7 @@ public sealed partial class Catalog : IDisposable
             while (!_lifetime.IsCancellationRequested)
             {
                 await Task.Delay(TimeSpan.FromSeconds(3), _lifetime).ConfigureAwait(false);
+                if (!_autoRefresh) continue;
                 if (await RefreshCoreAsync(false, _lifetime).ConfigureAwait(false) && !_lifetime.IsCancellationRequested)
                     Changed?.Invoke();
             }

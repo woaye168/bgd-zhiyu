@@ -6,7 +6,10 @@ using System.Text.RegularExpressions;
 
 namespace Zhiyu;
 
-public record AiDoc(string Id, string Title, string Text);
+public record AiDoc(string Id, string Title, string Text, string Path = "", string SourceId = "", string SourceName = "")
+{
+    public bool IsCsv => Path.EndsWith(".csv", StringComparison.OrdinalIgnoreCase);
+}
 
 public sealed partial class AiService : IDisposable
 {
@@ -22,6 +25,8 @@ public sealed partial class AiService : IDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _indexing;
     private volatile Passage[] _passages = [];
+    private volatile AiDoc[] _docs = [];
+    private bool _indexComplete;
     private volatile string _status = "等待索引";
     private readonly bool _invalidConfig;
     private readonly string? _key;
@@ -59,6 +64,30 @@ public sealed partial class AiService : IDisposable
         }
     }
 
+    public bool AdoptIndex(AiService previous)
+    {
+        if (!string.Equals(Path.GetFullPath(_cacheDir), Path.GetFullPath(previous._cacheDir), StringComparison.OrdinalIgnoreCase)
+            || _embedding?.Version != previous._embedding?.Version) return false;
+        AiDoc[] docs;
+        Passage[] passages;
+        lock (previous._gate)
+        {
+            if (!previous._indexComplete) return false;
+            docs = previous._docs;
+            passages = previous._passages;
+        }
+        lock (_gate)
+        {
+            if (_lifetime.IsCancellationRequested || _indexing != null || _indexComplete) return false;
+            _docs = docs;
+            _passages = passages;
+            _status = _embedding == null ? "本地向量模型不可用，使用关键词检索" :
+                $"语义索引就绪 · 复用 {passages.Length} 段" + (_reranker == null ? " · 未重排" : "");
+            _indexComplete = true;
+            return true;
+        }
+    }
+
     public void Update(IReadOnlyList<AiDoc> docs, bool force)
     {
         lock (_gate)
@@ -68,16 +97,19 @@ public sealed partial class AiService : IDisposable
             _indexing?.Dispose();
             _indexing = new();
             var ct = _indexing.Token;
+            var snapshot = docs.ToArray();
+            _indexComplete = false;
+            _docs = snapshot;
             _passages = [];
             _status = "正在分块";
-            _ = Task.Run(() => Index(docs, force, ct), ct);
+            _ = Task.Run(() => Index(snapshot, force, ct), ct);
         }
     }
 
     private static IEnumerable<Passage> Split(AiDoc doc, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var sections = Catalog.SectionsOf(doc.Text);
+        var sections = doc.IsCsv ? [] : Catalog.SectionsOf(doc.Text);
         for (int i = 0; i <= sections.Length; i++)
         {
             var start = i == 0 ? 0 : sections[i - 1].Start;
@@ -105,7 +137,15 @@ public sealed partial class AiService : IDisposable
 
     private void Index(IReadOnlyList<AiDoc> docs, bool force, CancellationToken ct)
     {
-        void Report(string status) { lock (_gate) if (!ct.IsCancellationRequested) _status = status; }
+        void Report(string status, bool complete = false)
+        {
+            lock (_gate)
+            {
+                if (ct.IsCancellationRequested) return;
+                _indexComplete = complete;
+                _status = status;
+            }
+        }
         try
         {
             var all = docs.SelectMany(doc => Split(doc, ct)).ToArray();
@@ -114,7 +154,7 @@ public sealed partial class AiService : IDisposable
                 if (ct.IsCancellationRequested) return;
                 _passages = all;
             }
-            if (_embedding == null) { Report("本地向量模型不可用，使用关键词检索"); return; }
+            if (_embedding == null) { Report("本地向量模型不可用，使用关键词检索", true); return; }
             Directory.CreateDirectory(_cacheDir);
             var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int hits = 0;
@@ -149,7 +189,7 @@ public sealed partial class AiService : IDisposable
                     catch (UnauthorizedAccessException) { }
                 }
             }
-            Report($"语义索引就绪 · {all.Length} 段，复用 {hits} 段" + (_reranker == null ? " · 未重排" : ""));
+            Report($"语义索引就绪 · {all.Length} 段，复用 {hits} 段" + (_reranker == null ? " · 未重排" : ""), true);
         }
         catch (OperationCanceledException) { }
         catch (Exception e) { Report($"向量索引失败（{e.GetType().Name}），可用关键词检索"); }
@@ -167,16 +207,16 @@ public sealed partial class AiService : IDisposable
         catch (IOException) { return null; }
     }
 
-    private Passage[] Rank(string query, CancellationToken ct)
+    private Passage[] Rank(string query, CancellationToken ct, Passage[]? snapshot = null, bool keywordOnly = false)
     {
-        var all = _passages;
+        var all = snapshot ?? _passages;
         query = query.Trim();
         if (query.Length == 0 || all.Length == 0) return [];
         query = query[..Math.Min(256, query.Length)];
         var terms = Regex.Matches(query, @"[\u3400-\u9fff]|[\w.-]+", RegexOptions.CultureInvariant)
             .Select(m => m.Value).Distinct().Take(40).ToArray();
         float[]? q = null;
-        if (_embedding != null && Volatile.Read(ref all[0].Vector) != null)
+        if (!keywordOnly && _embedding != null && Volatile.Read(ref all[0].Vector) != null)
         {
             try { q = _embedding.Embed(query, ct); }
             catch (Exception e) when (e is not OperationCanceledException) { _status = "向量查询失败，使用关键词检索"; }

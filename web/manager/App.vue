@@ -1,9 +1,9 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Archive, BookOpen, Check, CircleAlert, Copy, DatabaseBackup, ExternalLink, FileText,
   Folder, FolderOpen, HardDrive, Library, Logs, Monitor, Network, Pencil, Play, Plus,
-  Download, RefreshCw, RotateCw, Settings2, Sparkles, Square, Trash2, Waves, X
+  ChevronDown, Download, RefreshCw, RotateCw, Settings2, Sparkles, Square, Trash2, Waves, X
 } from 'lucide-vue-next'
 import LibraryEditor from './LibraryEditor.vue'
 import AiSettings from './AiSettings.vue'
@@ -21,6 +21,20 @@ const current = computed(() => state.value.libraries.find(lib => lib.id === sele
 const isSettings = ref(false)
 const aiEditor = ref(false)
 const aiConfigured = ref(false)
+const switches = [
+  ['ai', 'AI 问答', '在本机地址提供问答和语义检索'],
+  ['lan', '局域网访问', '允许同一网络内的设备读取本站文档，仅在可信网络开启'],
+  ['autoRefresh', '自动刷新', '定期检查文档变化，自动更新索引']
+]
+const showOther = ref(false)
+const adapters = computed(() => current.value?.adapters || [])
+const otherCount = computed(() => Math.max(0,(current.value?.urls?.length || 0) - 2))
+const visibleUrls = computed(() => {
+  const lib = current.value
+  if (!lib?.urls) return []
+  return lib.urls.slice(0,lib.lan ? (showOther.value ? lib.urls.length : 2) : 1)
+})
+watch([selected, () => current.value?.lan, () => current.value?.running], () => {showOther.value = false})
 const updateInfo = ref({state:'idle', version:'', message:''})
 const available = computed(() => updateInfo.value.state === 'available')
 const updating = computed(() => ['checking','downloading'].includes(updateInfo.value.state))
@@ -72,16 +86,13 @@ async function aiSaved() {
   notify('AI 配置已保存')
 }
 
-async function enableAi() {
-  if (!current.value || busy.value) return
-  const lib = current.value
-  busy.value = 'enable'
-  try {
-    await request('save', {...lib, ai:true})
-    await refresh()
-    notify(`「${lib.name}」已启用 AI`)
-  } catch (e) { notify(e.message,true) }
-  finally { busy.value = '' }
+function toggle(field, event) {
+  const input = event.target
+  const value = field === 'preferredAdapter' ? input.value : input.checked
+  // Reflect the last committed value while awaiting the host, including a rejected change.
+  if (field === 'preferredAdapter') input.value = current.value.preferredAdapter || ''
+  else input.checked = !!current.value[field]
+  run('toggle', {id:current.value.id, field, value})
 }
 
 async function readUpdate() {
@@ -222,7 +233,7 @@ function confirmed() {
             <button class="icon danger" :disabled="!!busy" title="删除知识库" @click="confirmDelete"><Trash2 /></button>
           </div>
         </header>
-        <p class="summary"><template v-if="current.running">{{ current.count ?? 0 }} 篇文档　·　</template>{{ current.sources.length }} 个文档源　·　端口 {{ current.port || '自动' }}</p>
+        <p class="summary">{{current.running ? current.status || `${current.count ?? 0} 篇文档` : `${current.sources.length} 个文档源`}}　·　端口 {{ current.port || '自动' }}</p>
         <div class="row controls">
           <button v-if="current.running" class="primary" :disabled="!!busy" @click="service('open')"><ExternalLink />打开站点</button>
           <button v-else class="primary" :disabled="!!busy" @click="service('start')"><Play />启动站点</button>
@@ -230,34 +241,45 @@ function confirmed() {
           <button v-if="current.running" :disabled="!!busy" @click="service('restart')"><RotateCw />重启</button>
           <button v-if="current.running" :disabled="!!busy" @click="service('rebuild')"><RefreshCw :class="{ spin: busy === 'rebuild' }" />重建索引</button>
         </div>
-        <p v-if="current.running && current.status" class="hint runtime">{{ current.status }}</p>
-
-        <section class="box row ai-overview">
-          <Sparkles />
-          <div class="grow">
-            <h3>AI 问答 <span :class="{ready: current.ai && aiConfigured}">{{current.ai ? aiConfigured ? '已启用' : '待配置' : '未启用'}}</span></h3>
-            <p class="hint">{{!current.ai ? (aiConfigured?'全局问答服务已配置，请为此库启用 AI。':'可为此库配置语义搜索与问答。') : !aiConfigured ? '请在 AI 配置中检查服务地址和问答模型。' : current.running ? '从本机链接进入站点，在右下角提问。' : '启动站点后使用本机链接提问。'}}</p>
-            <p v-if="current.ai && current.aiStatus" class="hint runtime">{{ current.aiStatus }}</p>
-          </div>
-          <button v-if="!current.ai && aiConfigured" :disabled="!!busy" @click="enableAi">启用 AI</button>
-          <button v-else-if="current.ai && aiConfigured && current.running" :disabled="!!busy" @click="run('open',{id:current.id,url:current.urls[0]})">打开本机链接<ExternalLink/></button>
-          <button v-else :disabled="!!busy" @click="aiEditor=true">配置 AI</button>
+        <section class="box toggle-group" aria-label="站点开关">
+          <label v-for="[field,label,hint] in switches" :key="field" :title="hint">
+            {{label}}<input type="checkbox" role="switch" :checked="current[field]" :disabled="!!busy" @change="toggle(field,$event)" />
+          </label>
         </section>
+        <div v-if="current.ai" class="row ai-overview">
+          <Sparkles/>
+          <span class="grow" role="status">{{ current.running && current.aiStatus ? current.aiStatus : !aiConfigured ? '请先配置支持工具调用的问答模型。' : current.running ? '在本机站点中提问' : '启动站点后可在本机提问' }}</span>
+          <button v-if="!aiConfigured" class="flat" :disabled="!!busy" @click="aiEditor=true">配置 AI</button>
+          <button v-else-if="current.running" class="flat" :disabled="!!busy" @click="run('open',{id:current.id,url:current.urls[0]})">打开本机链接<ExternalLink/></button>
+        </div>
 
         <section>
-          <h2>访问地址</h2>
+          <div class="row spread address-heading">
+            <h2>访问地址</h2>
+            <label v-if="current.lan" class="row">首选网卡
+              <select aria-label="首选网卡" :value="current.preferredAdapter || ''" :disabled="!!busy" @change="toggle('preferredAdapter',$event)">
+                <option value="">自动选择</option>
+                <option v-if="current.preferredAdapter && !adapters.some(n=>n.id===current.preferredAdapter)" :value="current.preferredAdapter" disabled>原网卡不可用</option>
+                <option v-for="adapter in adapters" :key="adapter.id + adapter.address" :value="adapter.id">{{adapter.name}} · {{adapter.address}}</option>
+              </select>
+            </label>
+          </div>
           <div class="box">
-            <div v-for="(url, index) in current.urls" :key="url" class="row address">
+            <div v-for="(url, index) in visibleUrls" :key="url" class="row address">
               <component :is="index === 0 ? Monitor : Network" />
-              <span class="address-type">{{ index === 0 ? '本机' : '局域网' }}</span>
+              <span class="address-type">{{ index === 0 ? '本机' : index === 1 ? '局域网' : '其他' }}</span>
               <code class="grow truncate" :title="url">{{ url }}</code>
               <div class="row icons">
                 <button class="icon" title="复制链接" :disabled="!!busy" @click="run('copy', { text: url })"><Copy /></button>
                 <button class="icon" title="在浏览器打开" :disabled="!!busy || !current.running" @click="run('open', { id: current.id, url })"><ExternalLink /></button>
               </div>
             </div>
+            <button v-if="current.lan && otherCount" class="flat more-addresses" :aria-expanded="showOther" @click="showOther=!showOther">
+              <ChevronDown :class="{opened:showOther}"/>{{showOther ? '收起其他地址' : `其他局域网地址（${otherCount}）`}}
+            </button>
             <p v-if="!current.urls?.length" class="hint inset">启动站点后可查看访问地址。</p>
           </div>
+          <p v-if="current.lan" class="hint runtime">{{current.networkStatus || (adapters.length > 1 ? '首选网卡仅影响地址排序，其他可用网卡也会提供只读访问。' : '同一局域网内的设备可只读访问本站，请仅在可信网络开启。')}}</p>
         </section>
         <section>
           <h2>文档源 <span class="count">{{ current.sources.length }}</span></h2>
@@ -272,14 +294,7 @@ function confirmed() {
               <button :disabled="!!busy" @click="editor = { library: current }"><FolderOpen />添加文档源</button>
             </div>
           </div>
-        </section>
-        <section>
-          <h2>站点设置</h2>
-          <div class="row properties">
-            <span>自动刷新　{{ current.autoRefresh ? '开' : '关' }}</span>
-            <span>局域网访问　{{ current.lan ? '开' : '关' }}</span>
-          </div>
-          <p class="hint truncate" :title="current.home">首页　{{ current.home || '自动生成' }}</p>
+          <p class="hint runtime truncate" :title="current.home">首页　{{ current.home || '自动生成' }}</p>
         </section>
       </template>
       <template v-else-if="initialized">
@@ -296,7 +311,7 @@ function confirmed() {
   </main>
 
   <LibraryEditor v-if="editor" :library="editor.library" @cancel="editor = null" @saved="saved" />
-  <AiSettings v-if="aiEditor" :libraries="state.libraries" :selected="selected" @saved="aiSaved" @cancel="aiEditor=false" />
+  <AiSettings v-if="aiEditor" :libraries="state.libraries" @saved="aiSaved" @cancel="aiEditor=false" />
   <dialog ref="confirmation" class="confirmation" aria-labelledby="confirm-title">
     <h2 id="confirm-title">删除知识库？</h2>
     <p>将移除「{{ deleteTarget?.name }}」及其站点设置。原始文件和其他知识库不受影响。</p>
@@ -317,9 +332,13 @@ function confirmed() {
 .aside-footer button.upgrade { margin:0; width:auto; color:var(--accent); background:#ebeafd; font-weight:600; font-size:12px; padding:2px 6px }
 .aside-footer button.upgrade:hover { background:#e3e1fc }
 .progress { display:flex; align-items:center; color:var(--accent); font-size:12px; gap:5px; overflow-wrap:anywhere }
-.ai-overview { padding:14px 15px; gap:13px }
-.ai-overview > svg { color:var(--accent); align-self:flex-start; margin-top:2px }
-.ai-overview h3 span { margin-left:5px; font-size:12px; font-weight:500; color:var(--muted) }
-.ai-overview h3 .ready { color:#117351 }
-.ai-overview p { margin-top:2px }
+.ai-overview { margin-top:7px; min-height:26px; font-size:13px; color:var(--muted); overflow-wrap:anywhere }
+.ai-overview > svg,.ai-overview .flat { color:var(--accent) }
+.ai-overview .flat { padding:2px 5px }
+.ai-overview + section { margin-top:14px }
+.address-heading { margin-bottom:9px }
+.address-heading label { font-size:12px; color:var(--muted); font-weight:400 }
+.address-heading select { font:inherit; color:#41424b; border:1px solid #dcdde3; border-radius:6px; padding:4px 6px; background:white; max-width:min(300px,38vw) }
+button.more-addresses { width:100%; padding:7px; border-radius:0; border-top:1px solid var(--line); font-size:12px; color:var(--muted) }
+.more-addresses .opened { transform:rotate(180deg) }
 </style>

@@ -1,0 +1,160 @@
+using System.Text.Json;
+using Microsoft.VisualBasic.FileIO;
+
+namespace Zhiyu;
+
+public sealed partial class AiService
+{
+    private static readonly object[] ToolDefinitions = BuildDefinitions();
+    private static readonly HashSet<string> ToolNames = ToolDefinitions.Select(tool =>
+        JsonSerializer.SerializeToElement(tool).GetProperty("function").GetProperty("name").GetString()!).ToHashSet();
+
+    private static object[] BuildDefinitions()
+    {
+        object Tool(string name, string description, object properties, params string[] required) => new
+        {
+            type = "function",
+            function = new { name, description, parameters = new { type = "object", properties, required, additionalProperties = false } }
+        };
+        var id = new { type = "string", description = "当前库的文档 id，不是文件路径" };
+        var offset = new { type = "integer", minimum = 0, description = "从 0 开始，翻页时传上次结果的 nextOffset" };
+        var limit = new { type = "integer", minimum = 1, description = "本页最多返回条数" };
+        var query = new { type = "string", description = "要查找的内容" };
+        return [
+            Tool("list_sources", "分页列出本库文件、文档源名称与文档 id", new { offset, limit }),
+            Tool("search_docs", "在本库混合检索正文或仅按关键词搜索，最多 8 段", new { query,
+                mode = new { type = "string", @enum = new[] { "hybrid", "keyword" } }, top_k = limit }, "query"),
+            Tool("get_doc", "按字符偏移分页读取 Markdown 文档，每页最多 6000 字符", new { id, offset, limit }, "id"),
+            Tool("get_outline", "获取 Markdown 标题与章节锚点", new { id, offset, limit }, "id"),
+            Tool("get_section", "读取指定标题下的正文，offset 为段内字符偏移", new { id, anchor = new { type = "string", description = "get_outline 中的 h-N" }, offset, limit }, "id", "anchor"),
+            Tool("read_csv", "分页读取 CSV 逻辑行（含表头）。offset 为行偏移，单页最多 50 行", new { id, offset, limit }, "id"),
+            Tool("search_csv", "查找含给定文本的 CSV 行。offset 为原表行偏移，返回行号从 1 开始", new { id, query, offset, limit }, "id", "query")
+        ];
+    }
+
+    private sealed record Citation(string id, string title, string anchor);
+    private sealed record ToolResult(object Body, string Summary, bool Ok = true);
+
+    // One immutable view per question. No tool accepts a filesystem path, including CSV tools.
+    private sealed class ToolContext(AiService service, AiDoc[] docs, Passage[] passages, CancellationToken token)
+    {
+        public List<Citation> Sources { get; } = [];
+        public AiDoc? Find(string id) => docs.FirstOrDefault(d => d.Id == id);
+
+        private int Cite(string id, string title, string anchor)
+        {
+            int index = Sources.FindIndex(s => s.id == id && s.anchor == anchor);
+            if (index >= 0) return index + 1;
+            Sources.Add(new(id, title, anchor));
+            return Sources.Count;
+        }
+
+        private static ToolResult Error(string message) => new(new { error = message }, message, false);
+        private static int Number(JsonElement args, string name, int fallback, int min, int max) =>
+            args.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int n)
+                ? Math.Clamp(n, min, max) : fallback;
+
+        public ToolResult Execute(string name, string arguments)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                using var json = JsonDocument.Parse(arguments);
+                var args = json.RootElement;
+                if (args.ValueKind != JsonValueKind.Object) return Error("请传入 JSON 对象");
+                int offset = Number(args, "offset", 0, 0, int.MaxValue);
+                int Limit(int fallback, int max) => Number(args, "limit", fallback, 1, max);
+                string query = Field(args, "query").Trim();
+                if (name == "list_sources")
+                {
+                    var files = docs.Skip(offset).Take(Limit(30, 60)).Select(d => new
+                    {
+                        id = d.Id, title = d.Title, sourceId = d.SourceId, source = d.SourceName,
+                        path = Path.IsPathRooted(d.Path) ? Path.GetFileName(d.Path) : d.Path,
+                        format = d.IsCsv ? "csv" : "md"
+                    }).ToArray();
+                    int? nextOffset = offset + files.Length < docs.Length ? offset + files.Length : null;
+                    return new(new { files, count = docs.Length, nextOffset }, $"列出 {files.Length} 个文件，共 {docs.Length} 个");
+                }
+                if ((name is "search_docs" or "search_csv") && query.Length == 0) return Error("缺少检索内容 query");
+                if (name == "search_docs")
+                {
+                    var indexed = passages.Length > 0 ? passages : docs.SelectMany(d => Split(d, token)).ToArray();
+                    var hits = service.Rank(query, token, indexed, Field(args, "mode") == "keyword")
+                        .Take(Number(args, "top_k", 5, 1, 8)).Select(p => new
+                        {
+                            id = p.Id, title = p.Title, anchor = p.Anchor, text = p.Text, format = Find(p.Id)?.IsCsv == true ? "csv" : "md",
+                            number = Cite(p.Id, p.Title, p.Anchor)
+                        }).ToArray();
+                    return new(new { hits }, $"找到 {hits.Length} 段相关内容");
+                }
+                if (Find(Field(args, "id")) is not { } doc) return Error("文档不在当前知识库，请先用 list_sources 查询有效 id");
+                if (name is "read_csv" or "search_csv")
+                {
+                    if (!doc.IsCsv) return Error("请提供 CSV 文档的 id");
+                    return Csv(doc, name == "search_csv" ? query : "", offset, Limit(15, 50));
+                }
+                if (doc.IsCsv) return Error("请使用 read_csv 或 search_csv 按逻辑行读取此表格");
+                var sections = Catalog.SectionsOf(doc.Text);
+                if (name == "get_outline")
+                {
+                    var headings = sections.Skip(offset).Take(Limit(40, 80)).Select((section, i) => new
+                    {
+                        anchor = $"h-{offset + i + 1}", title = section.Heading
+                    }).ToArray();
+                    int? nextOffset = offset + headings.Length < sections.Length ? offset + headings.Length : null;
+                    return new(new { number = Cite(doc.Id, doc.Title, ""), headings, nextOffset }, $"{doc.Title} · {headings.Length} 个标题");
+                }
+                int start = 0, end = doc.Text.Length;
+                if (name == "get_section")
+                {
+                    string anchor = Field(args, "anchor").TrimStart('#');
+                    if (!anchor.StartsWith("h-", StringComparison.Ordinal) || !int.TryParse(anchor.AsSpan(2), out var n)
+                        || n < 1 || n > sections.Length) return Error("章节不存在，请先用 get_outline 查询锚点");
+                    start = sections[n - 1].Start;
+                    if (n < sections.Length) end = sections[n].Start;
+                }
+                if (offset >= end - start) return Error("已到文档末尾或偏移超出范围");
+                int pos = start + offset, stop = Math.Min(end, pos + Limit(4000, 6000));
+                if (stop < end && char.IsHighSurrogate(doc.Text[stop - 1])) stop++;
+                int heading = Array.FindLastIndex(sections, s => s.Start <= pos);
+                string target = heading < 0 ? "" : $"h-{heading + 1}";
+                string title = heading < 0 || sections[heading].Heading == doc.Title ? doc.Title : $"{doc.Title} / {sections[heading].Heading}";
+                int number = Cite(doc.Id, title, target);
+                // A page can span several headings. Assign each a real reference so the model can cite it precisely.
+                var headingsOnPage = sections.Select((s, i) => (s, i)).Where(x => x.s.Start > pos && x.s.Start < stop)
+                    .Take(24).Select(x => new { title = x.s.Heading, anchor = $"h-{x.i + 1}",
+                        number = Cite(doc.Id, $"{doc.Title} / {x.s.Heading}", $"h-{x.i + 1}") }).ToArray();
+                return new(new { number, title, anchor = target, headingsOnPage, text = doc.Text[pos..stop],
+                    nextOffset = stop < end ? (int?)(stop - start) : null }, $"{title} · 已读取 {stop - pos} 字符");
+            }
+            catch (JsonException) { return Error("工具参数不是有效 JSON，请修正后重试"); }
+            catch (MalformedLineException) { return Error("CSV 引号或分隔符格式异常，无法可靠读取"); }
+        }
+
+        private ToolResult Csv(AiDoc doc, string query, int offset, int limit)
+        {
+            using var parser = new TextFieldParser(new StringReader(doc.Text))
+            {
+                HasFieldsEnclosedInQuotes = true, TrimWhiteSpace = false
+            };
+            parser.SetDelimiters(",");
+            List<object> rows = [];
+            int row = 0, chars = 0;
+            int? nextOffset = null;
+            while (!parser.EndOfData)
+            {
+                token.ThrowIfCancellationRequested();
+                if (rows.Count == limit || chars >= 8000) { nextOffset = row; break; }
+                if (parser.ReadFields() is not { } cells) break;
+                if (++row <= offset || query.Length != 0 && !cells.Any(c => c.Contains(query, StringComparison.OrdinalIgnoreCase))) continue;
+                int length = cells.Sum(c => c.Length + 3);
+                if (rows.Count > 0 && chars + length > 10000) { nextOffset = row - 1; break; }
+                if (length > 10000) return Error($"第 {row} 行过长，请在原表中查看这一行");
+                rows.Add(new { row, cells });
+                chars += length;
+            }
+            return new(new { number = Cite(doc.Id, doc.Title, ""), rows, nextOffset }, $"{doc.Title} · 返回 {rows.Count} 行");
+        }
+    }
+}

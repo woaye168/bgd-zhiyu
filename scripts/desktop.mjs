@@ -12,6 +12,7 @@ const profile = resolve(process.argv[3])
 assert.match(profile, /[\\/]artifacts[\\/]test-[a-f0-9]{32}$/)
 const libs = JSON.parse(await readFile(join(profile, 'libraries.json'), 'utf8'))
 assert.equal(libs[0].name,'战斗系统')
+let documents, checkedBoth = false
 const api = createServer(async (req,res) => {
   if (req.url === '/v1/models') {
     res.setHeader('Content-Type','application/json')
@@ -20,8 +21,15 @@ const api = createServer(async (req,res) => {
     let data=''
     for await (const chunk of req) data += chunk
     res.setHeader('Content-Type','text/event-stream')
-    const content = '模型响应 ' + JSON.parse(data).model
-    res.end('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\ndata: [DONE]\n\n')
+    const {messages,model} = JSON.parse(data)
+    const tools = messages.filter(m=>m.role==='tool')
+    const n = tools.length
+    const doc = documents.find(d=>d.path.endsWith(n===0?'.md':'.csv'))
+    const delta = n<2 ? {tool_calls:[{id:`call_${n}`,index:0,type:'function',function:{
+      name:n===0?'get_doc':'search_csv',arguments:JSON.stringify(n===0?{id:doc.id}:{id:doc.id,query:'战士'})
+    }}]} : {content:`模型响应 ${model}`}
+    if (n===2) checkedBoth = tools[0].content.includes('角色设计') && tools[1].content.includes('战士') && tools[1].content.includes('78')
+    res.end('data: '+JSON.stringify({choices:[{delta,finish_reason:n<2?'tool_calls':'stop'}]})+'\n\ndata: [DONE]\n\n')
   } else res.writeHead(404).end()
 })
 api.listen(0,'127.0.0.1')
@@ -58,7 +66,10 @@ try {
   page.setDefaultTimeout(10000)
   page.on('pageerror',err=>console.error(err.message))
   page.on('console',msg=>{if(msg.type()==='error') console.error(msg.text())})
-  await page.goto(`http://127.0.0.1:${libs[0].port}/`)
+  const base=`http://127.0.0.1:${libs[0].port}/`
+  const libInfo=async()=> (await fetch(base+'api/library')).json()
+  documents=(await libInfo()).docs
+  await page.goto(base)
   await page.locator('.diagram svg').waitFor()
   await page.screenshot({path:join(profile,'reader.png')})
   await page.locator('article a').click()
@@ -72,7 +83,21 @@ try {
     await writeFile(libs[0].home,'# 自动刷新成功\n')
     await page.locator('article h1').getByText('自动刷新成功').waitFor({timeout:14000})
   } finally { await writeFile(libs[0].home,original) }
-  await action('启用 AI')
+  await page.locator('article h1').getByText('角色设计').waitFor({timeout:14000})
+  const toggle=async(name,enabled)=>{
+    const el=ui.getByRole('switch',{name,exact:true})
+    if(await el.isChecked()!==enabled) await el.click()
+    await ui.waitForFunction(([name,enabled])=>[...document.querySelectorAll('.toggle-group label')].some(l=>l.textContent.trim()===name&&l.querySelector('input').checked===enabled),[name,enabled])
+  }
+  const revision=(await libInfo()).revision
+  await toggle('局域网访问',true)
+  await toggle('局域网访问',false)
+  await toggle('自动刷新',false)
+  await toggle('自动刷新',true)
+  assert.equal((await libInfo()).revision,revision)
+  await toggle('AI 问答',false)
+  assert.equal((await libInfo()).ai,false)
+  await toggle('AI 问答',true)
   await page.getByRole('button',{name:'AI 问答'}).waitFor()
   await action('AI 配置')
   await action('刷新模型')
@@ -80,10 +105,12 @@ try {
   await ui.screenshot({path:join(profile,'ai.png')})
   await action('保存配置')
   await page.getByRole('button',{name:'AI 问答'}).click()
-  await page.waitForFunction(()=>document.querySelector('select[aria-label="选择模型"]')?.value==='test-b')
-  await page.locator('.compose textarea').fill('概括本页')
-  await page.locator('.compose textarea').press('Enter')
+  await page.locator('.models').getByText('test-b').waitFor()
+  await page.locator('.chat textarea').fill('参考角色设计，战士攻击力是多少？')
+  await page.locator('.chat textarea').press('Enter')
   await page.getByText('模型响应 test-b').waitFor()
+  assert.ok(checkedBoth,'工具未能同时读取 Markdown 与 CSV')
+  await page.screenshot({path:join(profile,'chat.png')})
   console.log('AI enabled live, model discovery, default selection and streaming passed')
   await action('重启')
   await action('停止')

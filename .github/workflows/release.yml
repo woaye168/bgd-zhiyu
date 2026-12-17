@@ -24,6 +24,10 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: npm ci --no-audit --no-fund
+      - name: Test AI tools and resumable downloads with local fixtures
+        run: |
+          dotnet run --project tests/Tools -c Release
+          dotnet run --project tests/Downloads -c Release
       - name: Build, verify independent sites and package
         shell: pwsh
         run: |

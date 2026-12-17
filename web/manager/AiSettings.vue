@@ -1,21 +1,31 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { CircleAlert, Download, FolderOpen, RefreshCw, Sparkles, X } from 'lucide-vue-next'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { CircleAlert, Download, FolderOpen, RefreshCw, Sparkles, Wrench, X } from 'lucide-vue-next'
 import { request } from './bridge.js'
 
-const props = defineProps({ libraries: Array, selected: String })
+const props = defineProps({ libraries: Array })
 const emit = defineEmits(['cancel', 'saved'])
 const dialog = ref(), original = ref(null), form = ref(null)
 const busy = ref(''), error = ref(''), manual = ref(false), modelHint = ref('')
+const probeMessage = ref(''), probeFailed = ref(false)
 const localModels = [
   {kind:'embedding', label:'向量模型', name:'BGE-M3'},
   {kind:'reranker', label:'重排模型', name:'BGE-Reranker-v2-M3'}
 ]
 const download = ref({busy:false}), downloaded = ref({})
 const downloading = computed(() => download.value.busy)
-const restarts = computed(() => props.libraries.some(lib => lib.running && (lib.ai || form.value?.enabledIds.includes(lib.id))))
 const percent = computed(() => Math.min(100, Math.max(0, download.value.percent || 0)))
-let timer, closed = false
+let timer, closed = false, progressToken = 0
+
+watch(() => [form.value?.baseUrl, form.value?.apiKey, form.value?.defaultModel, form.value?.clearKey], () => {
+  probeMessage.value = ''
+})
+
+function bytes(value) {
+  const size = Math.max(0, Number(value) || 0)
+  const unit = size >= 1e9 ? 3 : size >= 1e6 ? 2 : size >= 1e3 ? 1 : 0
+  return `${Number((size / 1000 ** unit).toFixed(2))} ${['B','KB','MB','GB'][unit]}`
+}
 
 onMounted(() => { dialog.value.showModal(); load() })
 onUnmounted(() => { closed = true; clearTimeout(timer) })
@@ -32,7 +42,6 @@ function load() {
   perform('load', async () => {
     const config = await request('aiGet')
     const enabledIds = props.libraries.filter(lib => lib.ai).map(lib => lib.id)
-    if (!enabledIds.length && props.selected && (!config.baseUrl || !config.models.length || config.warning)) enabledIds.push(props.selected)
     original.value = config
     const models = Array.from(new Set([config.defaultModel, ...config.models].filter(Boolean)))
     form.value = {
@@ -69,6 +78,22 @@ function refreshModels() {
   })
 }
 
+function probe() {
+  perform('probe', async () => {
+    probeMessage.value = ''
+    const {baseUrl, apiKey, defaultModel} = form.value
+    try {
+      probeMessage.value = await request('aiProbe', {
+        baseUrl:baseUrl.trim(), apiKey:apiKey.trim(), defaultModel:defaultModel.trim()
+      })
+      probeFailed.value = false
+    } catch (e) {
+      probeMessage.value = e.message
+      probeFailed.value = true
+    }
+  })
+}
+
 function pick(kind) {
   perform('pick', async () => {
     const path = await request('pick', {kind:'folder'})
@@ -86,9 +111,10 @@ function modelState(kind) {
 
 async function progress(initial = false) {
   clearTimeout(timer)
+  const token = ++progressToken
   try {
     const result = await request('modelProgress')
-    if (closed) return
+    if (closed || token !== progressToken) return
     if (initial && !result.busy) return
     download.value = result
     if (result.busy) timer = setTimeout(progress, 750)
@@ -97,6 +123,7 @@ async function progress(initial = false) {
       downloaded.value[result.kind] = result.path
     }
   } catch (e) {
+    if (closed || token !== progressToken) return
     error.value = e.message
     if (!closed && downloading.value) timer = setTimeout(progress, 2000)
   }
@@ -146,7 +173,7 @@ function close() {
       <div class="fields">
         <p v-if="!form" class="hint">{{busy ? '正在读取 AI 配置…' : '无法读取配置。'}}</p>
         <fieldset v-else :disabled="!!busy">
-          <p v-if="original.warning" class="row warning"><CircleAlert/>当前已保存的配置：{{original.warning}}</p>
+          <p v-if="original.warning" class="row warning"><CircleAlert/>{{original.warning}}</p>
           <h3>问答服务</h3>
           <p class="hint">提问时，会将问题和相关文档片段发给所选服务。仅在本机链接中提供问答。</p>
           <div class="connection-fields">
@@ -171,6 +198,13 @@ function close() {
             <button type="button" :disabled="!form.baseUrl.trim() || form.clearKey" @click="refreshModels"><RefreshCw :class="{spin:busy==='models'}"/>刷新模型</button>
           </div>
           <p v-if="modelHint" class="hint" role="status">{{modelHint}}</p>
+          <div class="row probe">
+            <small class="grow">问答模型必须支持工具调用，才能检索和读取文档。检测会向服务发送测试请求。</small>
+            <button type="button" :disabled="!form.baseUrl.trim() || !form.defaultModel.trim() || form.clearKey" @click="probe">
+              <RefreshCw v-if="busy==='probe'" class="spin"/><Wrench v-else/>{{busy==='probe'?'检测中…':'检测工具调用'}}
+            </button>
+          </div>
+          <p v-if="probeMessage" class="hint probe-feedback" :class="{error:probeFailed}" role="status">{{probeMessage}}</p>
 
           <h3 class="divider">本地语义搜索</h3>
           <p class="hint">选择含模型和分词器的目录，或下载到本机。每个模型约 2.3 GB，无需 API Key。</p>
@@ -187,12 +221,24 @@ function close() {
             </div>
             <div v-if="download.kind===kind" role="status" class="hint">
               <div class="row"><span class="grow">{{download.status}}</span><span v-if="downloading">{{percent}}%</span></div>
-              <progress v-if="downloading" max="100" :value="percent"/>
-              <span v-else-if="download.path">目录已填入，请保存配置。</span>
+              <template v-if="downloading">
+                <progress max="100" :value="percent"/>
+                <div class="row spread transfer">
+                  <span>{{bytes(download.downloaded)}} / {{download.total ? bytes(download.total) : '计算中…'}}</span>
+                  <span>{{bytes(download.speed)}}/s</span>
+                </div>
+              </template>
+              <span v-else-if="download.path">已自动设置模型目录。</span>
             </div>
           </div>
 
-          <h3 class="divider">启用 AI 的知识库 <span class="count">{{form.enabledIds.length}} / {{libraries.length}}</span></h3>
+          <div class="row spread divider">
+            <h3>启用 AI 的知识库 <span class="count">{{form.enabledIds.length}} / {{libraries.length}}</span></h3>
+            <div v-if="libraries.length" class="row bulk">
+              <button type="button" class="flat" :disabled="form.enabledIds.length===libraries.length" @click="form.enabledIds=libraries.map(lib=>lib.id)">全选</button>
+              <button type="button" class="flat" :disabled="!form.enabledIds.length" @click="form.enabledIds=[]">全部取消</button>
+            </div>
+          </div>
           <p class="hint">勾选后使用以上设置，索引和问答范围按库隔离。取消勾选会关闭该库的 AI。</p>
           <div v-if="libraries.length" class="library-grid">
             <label v-for="lib in libraries" :key="lib.id" class="row">
@@ -200,12 +246,12 @@ function close() {
               <span class="truncate" :title="lib.name">{{lib.name}}</span>
             </label>
           </div>
-          <p v-else class="hint">新建知识库后可在编辑窗口开启 AI。</p>
+          <p v-else class="hint">新建知识库默认开启 AI，可在知识库主页关闭。</p>
         </fieldset>
       </div>
       <footer class="row">
         <span v-if="error" class="grow error" role="alert">{{error}}</span>
-        <span v-else class="grow hint">{{downloading?'请等待下载完成或取消下载。':form ? `已选择 ${form.enabledIds.length} 个知识库${restarts?'，保存将重启受影响的运行中站点。':''}` : ''}}</span>
+        <span v-else class="grow hint">{{downloading?'请等待下载完成或取消下载。':form ? `已选择 ${form.enabledIds.length} 个知识库` : ''}}</span>
         <button type="button" :disabled="!!busy || downloading" @click="close">取消</button>
         <button v-if="form" type="submit" class="primary" :disabled="!!busy || downloading">{{busy==='save'?'正在保存…':'保存配置'}}</button>
         <button v-else type="button" :disabled="!!busy" @click="load">重试</button>
@@ -223,6 +269,12 @@ function close() {
 .key-options { margin-top:6px }
 .model-label { margin:12px 0 6px }
 .model-label button { padding:0; font-size:12px; color:var(--muted) }
+.probe { margin-top:12px; gap:20px }
+.probe-feedback { overflow-wrap:anywhere }
+.probe-feedback:not(.error) { color:#117351 }
+.bulk { gap:0 }
+.bulk button { padding:2px 6px; color:var(--accent) }
+.transfer { font-size:12px; margin-top:4px; font-variant-numeric:tabular-nums }
 .key-options label,.library-grid label { font-size:13px; font-weight:400; cursor:pointer; min-width:0 }
 .local-model { margin-top:12px }
 .local-model > .row + .row { margin-top:5px }
