@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+node_modules/
+dist/
+artifacts/
+.vs/
+*.user
+ai.json
+libraries.json
+*.log
+.env*

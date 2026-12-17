@@ -1,0 +1,41 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*.*.*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: npm ci --no-audit --no-fund
+      - name: Build, verify independent sites and package
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.Substring(1) } else { '0.0.0' }
+          ./scripts/package.ps1 -Version $version
+      - name: Publish verified Windows package
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $files = (Get-ChildItem artifacts/*.zip*).FullName
+          gh release create $env:GITHUB_REF_NAME @files --verify-tag --title "BGD · 知屿 $env:GITHUB_REF_NAME" --generate-notes --notes 'Windows x64 · 下载 ZIP，解压至新目录后运行 Zhiyu.exe。需要 Microsoft Edge WebView2 运行时。升级前关闭旧版本，配置自动沿用。'
