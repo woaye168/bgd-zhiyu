@@ -65,18 +65,23 @@ var
 function IsOurLink(const Path: String): Boolean;
 var
   Shell, Shortcut: Variant;
+  Probe: String;
 begin
   Result := False;
   if not FileExists(Path) then Exit;
+  { Legacy WScript on some Windows locales cannot open a Chinese .lnk filename. }
+  Probe := ExpandConstant('{tmp}\zhiyu-link-check.lnk');
+  if not FileCopy(Path, Probe, False) then Exit;
   try
     Shell := CreateOleObject('WScript.Shell');
-    Shortcut := Shell.CreateShortcut(Path);
+    Shortcut := Shell.CreateShortcut(Probe);
     Result := (CompareText(Shortcut.TargetPath, ExpandConstant('{app}\Zhiyu.exe')) = 0) and
               (CompareText(Shortcut.WorkingDirectory, ExpandConstant('{app}')) = 0) and
               (Shortcut.Arguments = '');
   except
     Log('Preserved unrecognized shortcut: ' + Path);
   end;
+  DeleteFile(Probe);
 end;
 
 function CanCreateLink(const Folder: String): Boolean;

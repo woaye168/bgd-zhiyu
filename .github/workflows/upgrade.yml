@@ -1,5 +1,11 @@
 name: Verify public upgrade
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      fixture:
+        type: boolean
+        description: Verify local installer changes over v0.3.0 before publication
+        default: false
 permissions:
   contents: read
 jobs:
@@ -39,6 +45,13 @@ jobs:
             Write-Host "WebView runtime install result $($wv.ExitCode)"
           }
           Get-Item "$runtime\*\msedgewebview2.exe" | Select-Object FullName,Length
+      - name: Build a migration fixture if requested
+        if: inputs.fixture
+        shell: pwsh
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\BGD-Zhiyu"
+          npm ci --no-audit --no-fund
+          ./scripts/package.ps1 -Version 0.3.1
       - name: Run the installed client's updater and verify automatic restart
         shell: pwsh
         run: |
@@ -47,11 +60,16 @@ jobs:
           $libs = Join-Path $config.FullName 'libraries.json'
           Set-Content -LiteralPath $libs -Value '[{"id":"6a369b0bf910442499062be2ed80bbfa","name":"迁移测试","port":31333,"ai":false}]'
           $hash = (Get-FileHash $libs).Hash
-          dotnet build tests/Upgrade -c Release -o $app
-          if ($LASTEXITCODE) { throw 'Upgrade harness build failed' }
-          dotnet "$app\Upgrade.dll"
-          if ($LASTEXITCODE) { throw 'Update failed' }
-          $expected = [version]([IO.File]::ReadAllText("$app\expected-version.txt"))
+          if ('${{ inputs.fixture }}' -eq 'true') {
+            $expected = [version]'0.3.1'
+            Start-Process './artifacts/BGD-Zhiyu-v0.3.1-win-x64-Setup.exe' -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /UPGRADE=1'
+          } else {
+            dotnet build tests/Upgrade -c Release -o $app
+            if ($LASTEXITCODE) { throw 'Upgrade harness build failed' }
+            dotnet "$app\Upgrade.dll"
+            if ($LASTEXITCODE) { throw 'Update failed' }
+            $expected = [version]([IO.File]::ReadAllText("$app\expected-version.txt"))
+          }
           $deadline = (Get-Date).AddMinutes(2)
           do {
             $running = Get-Process Zhiyu -ErrorAction SilentlyContinue | Where-Object Path -eq "$app\Zhiyu.exe"
@@ -70,7 +88,8 @@ jobs:
             $folder = [Environment]::GetFolderPath($location)
             foreach ($name in 'BGD · 知屿','知屿') {
               if (Test-Path -LiteralPath "$folder\$name.lnk") {
-                $s = $shell.CreateShortcut("$folder\$name.lnk")
+                Copy-Item -LiteralPath "$folder\$name.lnk" -Destination "$env:RUNNER_TEMP\verify.lnk" -Force
+                $s = $shell.CreateShortcut("$env:RUNNER_TEMP\verify.lnk")
                 Write-Host "[$name] target=[$($s.TargetPath)] work=[$($s.WorkingDirectory)] arguments=[$($s.Arguments)]"
               }
             }
@@ -78,7 +97,7 @@ jobs:
             $new = "$folder\知屿.lnk"
             $required = $location -eq 'Programs' -or $desktop
             if ((Test-Path -LiteralPath $new) -ne $required) { throw "Incorrect shortcut selection in $folder" }
-            if ($required -and $shell.CreateShortcut($new).TargetPath -ne "$app\Zhiyu.exe") { throw "Wrong shortcut target in $folder" }
+            if ($required -and $s.TargetPath -ne "$app\Zhiyu.exe") { throw "Wrong shortcut target in $folder" }
           }
           Write-Host "Confirmed restart into $version, unchanged profile, uninstall entry, and migrated shortcuts (desktop=$desktop)"
       - name: Report test runner state
