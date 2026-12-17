@@ -10,10 +10,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
-          node-version: 24
-      - run: npm ci --no-audit --no-fund
+          dotnet-version: 10.0.x
       - name: Install previously released v0.2.0 on a clean runner
         shell: pwsh
         run: |
@@ -30,8 +29,29 @@ jobs:
             Write-Host "WebView runtime install result $($wv.ExitCode)"
           }
           Get-Item "$runtime\*\msedgewebview2.exe" | Select-Object FullName,Length
-      - name: Click update in WebView2 and check relaunched application
-        run: node scripts/upgrade.mjs
+      - name: Run the installed client's updater and verify automatic restart
+        shell: pwsh
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\BGD-Zhiyu"
+          $config = New-Item -ItemType Directory -Path "$env:LOCALAPPDATA\BGD\Zhiyu" -Force
+          $libs = Join-Path $config.FullName 'libraries.json'
+          Set-Content -LiteralPath $libs -Value '[{"id":"6a369b0bf910442499062be2ed80bbfa","name":"迁移测试","port":31333,"ai":false}]'
+          $hash = (Get-FileHash $libs).Hash
+          dotnet build tests/Upgrade -c Release -o $app
+          dotnet "$app\Upgrade.dll"
+          if ($LASTEXITCODE) { throw 'Update failed' }
+          $expected = [version](Get-Content "$app\expected-version.txt")
+          $deadline = (Get-Date).AddMinutes(2)
+          do {
+            $running = Get-Process Zhiyu -ErrorAction SilentlyContinue | Where-Object Path -eq "$app\Zhiyu.exe"
+            if ($running) { break }
+            Start-Sleep -Milliseconds 500
+          } while ((Get-Date) -lt $deadline)
+          if (!$running) { throw 'Missing restarted app' }
+          $version = (Get-Item "$app\Zhiyu.exe").VersionInfo.FileVersion
+          if (([version]$version).ToString(3) -ne $expected.ToString(3)) { throw "Unexpected version $version" }
+          if ((Get-FileHash $libs).Hash -ne $hash) { throw 'Profile changed' }
+          Write-Host "Confirmed restart into $version and byte-for-byte preservation of the library settings"
       - name: Report test runner state
         if: failure()
         shell: pwsh
