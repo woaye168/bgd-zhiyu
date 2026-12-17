@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
-import { Sparkles, X, ArrowUp, ArrowDown, Square, Trash2, Plus, History, Check, ChevronDown, Download, Maximize, Minimize, MoveVertical, List, BookOpen } from 'lucide-vue-next'
+import { X, ArrowUp, ArrowDown, Square, Trash2, Plus, History, Check, ChevronDown, Download, Maximize, Minimize, MoveVertical, List, BookOpen } from 'lucide-vue-next'
+import Astra from './Astra.vue'
 import { load, save } from './library.js'
 import { streamChat, exportMarkdown } from './chat.js'
 import ChatMessage from './ChatMessage.vue'
@@ -23,7 +24,7 @@ const questions = computed(() => messages.value.flatMap((m,i) => m.role === 'use
 const paths = computed(() => new Map(props.library.docs.map(d => [d.id,d.path])))
 const drafts = new WeakMap()
 let controller, timer
-const observer = new ResizeObserver(() => { if (following.value) bottom() })
+const observer = new ResizeObserver(() => { if (following.value && busy.value) bottom() })
 watch(thread, el => { observer.disconnect(); if (el) observer.observe(el) }, { flush:'post' })
 function bottom() {
   following.value = true
@@ -129,28 +130,29 @@ async function send(retry, docId = props.page?.id || '') {
   elapsed.value = 0
   timer = setInterval(() => elapsed.value = Math.floor((Date.now()-start)/1000), 1000)
   controller = new AbortController()
-  // Batch token bursts into one DOM update per frame. Drain synchronously on stop or EOF.
+  // Coalesce token bursts. Flush immediately on stop/EOF even in background tabs.
   let pending = '', frame = 0
   function flush() { answer.content += pending; pending = ''; frame = 0 }
   function update(item) {
     if (item.stage) answer.stage = item.stage
     if (item.tool) {
-      const { id,name,status,summary } = item.tool
+      const { id,name,status,summary,elapsedMs } = item.tool
       const tool = answer.tools.find(t => t.id === id)
-      if (tool) Object.assign(tool,{name,status,summary})
-      else answer.tools.push({id,name,status,summary})
+      if (tool) Object.assign(tool,{name,status,summary,elapsedMs})
+      else answer.tools.push({id,name,status,summary,elapsedMs})
     }
     if (item.text) {
       answer.stage = '正在生成回答'
       pending += item.text
-      if (!frame) frame = requestAnimationFrame(flush)
+      if (!frame) frame = setTimeout(flush, answer.content ? 50 : 0)
     }
-    if (item.sources) answer.sources = item.sources
+    if (item.sources) { clearTimeout(frame); flush(); answer.sources = item.sources }
+    if (item.metrics) answer.metrics = item.metrics
   }
   try { await streamChat(body, controller.signal, update) }
   catch (e) { answer.error = controller.signal.aborted ? '已停止生成' : e.message }
   finally {
-    cancelAnimationFrame(frame)
+    clearTimeout(frame)
     flush()
     clearInterval(timer)
     if (!answer.content.trim() && !answer.error) answer.error = '模型没有返回回答，请重试。'
@@ -158,16 +160,17 @@ async function send(retry, docId = props.page?.id || '') {
     delete answer.stage
     busy.value = false
     persist()
+    if (following.value) nextTick(bottom)
   }
 }
 </script>
 
 <template>
-  <button v-if="!open" class="ask" aria-label="AI 问答" @click="open=true; select(index)"><Sparkles :size="19"/> 问 AI</button>
-  <section v-else class="chat" :class="size" aria-label="知识库问答">
+  <button v-if="!open" class="ask" title="星澜 Astra" @click="open=true; select(index)"><Astra/>问星澜</button>
+  <section v-else class="chat" :class="size" aria-label="星澜问答">
     <div class="toolbar">
       <div class="menu models">
-        <button title="选择模型" :aria-expanded="popup==='models'" :disabled="busy" @click="toggle('models')"><Sparkles :size="16"/><b>{{model || '知识库问答'}}</b><ChevronDown :size="14"/></button>
+        <button title="选择模型" :aria-expanded="popup==='models'" :disabled="busy" @click="toggle('models')"><Astra/><span><strong>星澜</strong><b :title="model">{{model}}</b></span><ChevronDown :size="14"/></button>
         <div v-if="popup==='models'" class="popover">
           <button v-for="entry in library.models" :key="entry" :class="{selected:model===entry}" @click="model=entry;popup=''">{{entry}}<Check v-if="model===entry" :size="15"/></button>
         </div>
@@ -199,7 +202,7 @@ async function send(retry, docId = props.page?.id || '') {
       </div>
       <div ref="feed" class="feed" @scroll="onScroll">
         <div v-if="!messages.length" class="empty">
-          <Sparkles :size="28"/><strong>想了解什么？</strong>
+          <Astra/><strong>你好，我是星澜</strong>
           <span>{{page ? `正在阅读《${page.title}》` : library.name}}</span>
           <button v-if="page" @click="draft='请概括当前文档的关键内容。';input.focus()">概括当前文档</button>
         </div>
@@ -213,7 +216,7 @@ async function send(retry, docId = props.page?.id || '') {
     </div>
     <div v-if="warning" role="alert">{{warning}}</div>
     <div class="compose">
-      <textarea ref="input" v-model="draft" rows="2" placeholder="向当前知识库提问…" @keydown.enter="enter"></textarea>
+      <textarea ref="input" v-model="draft" rows="2" placeholder="向星澜提问…" @keydown.enter="enter"></textarea>
       <div>
         <BookOpen :size="14"/><span :title="page?.path">{{page?.title || library.name}}</span>
         <button v-if="busy" aria-label="停止生成" @click="controller.abort()"><Square :size="14" fill="currentColor"/></button>

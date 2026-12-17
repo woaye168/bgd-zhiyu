@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -18,6 +20,36 @@ public sealed partial class AiService : IDisposable
         public float[]? Vector;
         public string Input => Title + "\n" + Text;
     }
+
+    // Each service owns one cache per completed immutable snapshot. In-flight searches may
+    // finish against their original snapshot, but cannot publish into a replacement cache.
+    private sealed class SearchCache(Passage[] snapshot)
+    {
+        public readonly Passage[] Snapshot = snapshot;
+        public readonly LimitedCache<string, float[]> Vectors = new(64);
+        public readonly LimitedCache<(string Query, bool KeywordOnly), Passage[]> Hits = new(32);
+    }
+
+    private sealed class LimitedCache<TKey, TValue>(int capacity) where TKey : notnull where TValue : class
+    {
+        private readonly Dictionary<TKey, TValue> _items = [];
+        private readonly Queue<TKey> _keys = [];
+        public TValue? Get(TKey key)
+        {
+            lock (_items) return _items.GetValueOrDefault(key);
+        }
+
+        public void Store(TKey key, TValue value)
+        {
+            lock (_items)
+            {
+                if (!_items.TryAdd(key, value)) return;
+                _keys.Enqueue(key);
+                if (_keys.Count > capacity) _items.Remove(_keys.Dequeue());
+            }
+        }
+    }
+    private volatile SearchCache? _search;
 
     private readonly string _cacheDir;
     private readonly BgeModel? _embedding, _reranker;
@@ -54,7 +86,7 @@ public sealed partial class AiService : IDisposable
             _key = EffectiveKey(config);
             Models = config.Models;
             _chatIssue = ChatIssue(config, _key);
-            if (Enabled) _endpoint = new Uri(config.BaseUrl + "/chat/completions");
+            if (Enabled) _endpoint = new Uri(config.BaseUrl + "/responses");
             _embedding = BgeModel.Acquire(config.EmbeddingDir);
             _reranker = BgeModel.Acquire(config.RerankerDir);
         }
@@ -81,6 +113,8 @@ public sealed partial class AiService : IDisposable
             if (_lifetime.IsCancellationRequested || _indexing != null || _indexComplete) return false;
             _docs = docs;
             _passages = passages;
+            _search = new(passages);
+            WarmModels(passages.Length);
             _status = _embedding == null ? "本地向量模型不可用，使用关键词检索" :
                 $"语义索引就绪 · 复用 {passages.Length} 段" + (_reranker == null ? " · 未重排" : "");
             _indexComplete = true;
@@ -99,11 +133,19 @@ public sealed partial class AiService : IDisposable
             var ct = _indexing.Token;
             var snapshot = docs.ToArray();
             _indexComplete = false;
+            _search = null;
             _docs = snapshot;
             _passages = [];
             _status = "正在分块";
             _ = Task.Run(() => Index(snapshot, force, ct), ct);
         }
+    }
+
+    private void WarmModels(int count)
+    {
+        if (_embedding == null || count < 2) return;
+        _reranker?.Warm(true, _lifetime.Token);
+        if (_reranker == null || count > 4) _embedding.Warm(false, _lifetime.Token);
     }
 
     private static IEnumerable<Passage> Split(AiDoc doc, CancellationToken ct)
@@ -143,6 +185,7 @@ public sealed partial class AiService : IDisposable
             {
                 if (ct.IsCancellationRequested) return;
                 _indexComplete = complete;
+                if (complete) _search = new(_passages);
                 _status = status;
             }
         }
@@ -153,6 +196,7 @@ public sealed partial class AiService : IDisposable
             {
                 if (ct.IsCancellationRequested) return;
                 _passages = all;
+                WarmModels(all.Length);
             }
             if (_embedding == null) { Report("本地向量模型不可用，使用关键词检索", true); return; }
             Directory.CreateDirectory(_cacheDir);
@@ -207,19 +251,76 @@ public sealed partial class AiService : IDisposable
         catch (IOException) { return null; }
     }
 
-    private Passage[] Rank(string query, CancellationToken ct, Passage[]? snapshot = null, bool keywordOnly = false)
+    private Passage[] Rank(string query, CancellationToken ct, Passage[]? snapshot = null, bool keywordOnly = false,
+        Action<double, double>? onMeasured = null)
     {
-        var all = snapshot ?? _passages;
+        double embeddingMs = 0, rerankMs = 0;
+        try { return RankCore(query, ct, snapshot ?? _passages, keywordOnly, ref embeddingMs, ref rerankMs); }
+        finally { onMeasured?.Invoke(embeddingMs, rerankMs); }
+    }
+
+    private Passage[] RankCore(string query, CancellationToken ct, Passage[] all, bool keywordOnly,
+        ref double embeddingMs, ref double rerankMs)
+    {
+        ct.ThrowIfCancellationRequested();
         query = query.Trim();
         if (query.Length == 0 || all.Length == 0) return [];
         query = query[..Math.Min(256, query.Length)];
+        var cache = _search;
+        if (cache?.Snapshot != all) cache = null;
+        var key = (query, keywordOnly);
+        if (cache?.Hits.Get(key) is { } previous) return previous;
+        float[]? q = keywordOnly ? null : cache?.Vectors.Get(query);
+        bool degraded = false;
+        Passage[] Result(Passage[] hits)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!degraded) cache?.Hits.Store(key, hits);
+            return hits;
+        }
+
+        // An exact heading or unambiguous identifier needs no neural ranking. General text queries
+        // still use semantic retrieval, even when a passage contains the question verbatim.
+        bool identifier = query.Length >= 3 && Regex.IsMatch(query, @"^[A-Za-z0-9_.-]+$") &&
+            query.Any(c => char.IsAsciiDigit(c) || c is '_' or '.');
+        if (!keywordOnly && query.Length >= 2)
+        {
+            bool ContainsIdentifier(string text)
+            {
+                static bool Part(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';
+                int i = text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+                return i >= 0 && (i == 0 || !Part(text[i - 1])) &&
+                    (i + query.Length == text.Length || !Part(text[i + query.Length]));
+            }
+            var exact = all.Where(p => {
+                ct.ThrowIfCancellationRequested();
+                return p.Title.Equals(query, StringComparison.OrdinalIgnoreCase) ||
+                    (identifier && ContainsIdentifier(p.Text));
+            }).Take(2).ToArray();
+            if (exact.Length == 1 && (identifier || exact[0].Text.TrimStart('#', ' ').Length > query.Length))
+                return Result(exact);
+        }
+
+        bool semantic = !keywordOnly && _embedding != null && Volatile.Read(ref all[0].Vector) != null;
+        // With four passages or fewer the reranker can evaluate the entire library directly.
+        if (semantic && _reranker != null && all.Length <= 4)
+        {
+            if (all.Length == 1) return Result(all);
+            var start = Stopwatch.GetTimestamp();
+            try { return Result(Rerank(query, all, all.Length, ct)); }
+            catch (Exception e) when (e is not OperationCanceledException)
+            { degraded = true; _status = "重排不可用，使用混合检索"; }
+            finally { rerankMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds; }
+        }
         var terms = Regex.Matches(query, @"[\u3400-\u9fff]|[\w.-]+", RegexOptions.CultureInvariant)
             .Select(m => m.Value).Distinct().Take(40).ToArray();
-        float[]? q = null;
-        if (!keywordOnly && _embedding != null && Volatile.Read(ref all[0].Vector) != null)
+        if (semantic && q == null)
         {
-            try { q = _embedding.Embed(query, ct); }
-            catch (Exception e) when (e is not OperationCanceledException) { _status = "向量查询失败，使用关键词检索"; }
+            var start = Stopwatch.GetTimestamp();
+            try { q = _embedding!.Embed(query, ct); }
+            catch (Exception e) when (e is not OperationCanceledException) { degraded = true; _status = "向量查询失败，使用关键词检索"; }
+            finally { embeddingMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds; }
+            if (q != null) cache?.Vectors.Store(query, q);
         }
         double Score(Passage p)
         {
@@ -228,17 +329,39 @@ public sealed partial class AiService : IDisposable
             var score = input.Contains(query, StringComparison.OrdinalIgnoreCase) ? 1.0 :
                 0.25 * terms.Count(t => input.Contains(t, StringComparison.OrdinalIgnoreCase)) / Math.Max(1, terms.Length);
             if (q != null && Volatile.Read(ref p.Vector) is { } vector && vector.Length == q.Length)
-                for (int i = 0; i < q.Length; i++) score += vector[i] * q[i];
+                score += Dot(vector, q);
             return score;
         }
         var top = all.Select(p => (p, score: Score(p))).Where(x => x.score > 0)
             .OrderByDescending(x => x.score).Take(8).Select(x => x.p).ToArray();
-        if (q != null && _reranker != null && top.Length > 1)
+        if (q != null && _reranker != null && top.Length > 1 && !degraded)
         {
-            try { return top.OrderByDescending(p => _reranker.Score(query, p.Input, ct)).ToArray(); }
-            catch (Exception e) when (e is not OperationCanceledException) { _status = "重排不可用，使用混合检索"; }
+            var start = Stopwatch.GetTimestamp();
+            int count = Math.Min(top.Length, all.Length switch { <= 12 => 4, <= 48 => 6, _ => 8 });
+            try { return Result(Rerank(query, top, count, ct)); }
+            catch (Exception e) when (e is not OperationCanceledException) { degraded = true; _status = "重排不可用，使用混合检索"; }
+            finally { rerankMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds; }
         }
-        return top;
+        return Result(top);
+    }
+
+    private Passage[] Rerank(string query, Passage[] hits, int count, CancellationToken ct)
+    {
+        var scores = _reranker!.ScoreBatch(query, hits.Take(count).Select(p => p.Input).ToArray(), ct);
+        // Keep the hybrid tail for the reader and tool callers requesting up to eight passages.
+        return Enumerable.Range(0, count).OrderByDescending(i => scores[i]).Select(i => hits[i])
+            .Concat(hits.Skip(count)).ToArray();
+    }
+
+    private static float Dot(float[] a, float[] b)
+    {
+        var sum = Vector<float>.Zero;
+        int i = 0;
+        for (; i <= a.Length - Vector<float>.Count; i += Vector<float>.Count)
+            sum += new Vector<float>(a, i) * new Vector<float>(b, i);
+        float total = Vector.Sum(sum);
+        for (; i < a.Length; i++) total += a[i] * b[i];
+        return total;
     }
 
     public async Task<object> SearchAsync(string query, CancellationToken ct)
@@ -254,6 +377,7 @@ public sealed partial class AiService : IDisposable
         {
             if (_lifetime.IsCancellationRequested) return;
             _lifetime.Cancel();
+            _search = null;
             _indexing?.Cancel();
             _indexing?.Dispose();
             _embedding?.Release();

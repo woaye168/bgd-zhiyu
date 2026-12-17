@@ -138,7 +138,7 @@ public sealed partial class AiService
         if (BaseUri(address) == null) throw new ArgumentException(BadUrl);
         var key = Field(data, "apiKey").Trim();
         // Never forward an existing credential to a newly entered endpoint, even on the same host.
-        if (key.Length == 0 && address == cfg.BaseUrl) key = EffectiveKey(cfg);
+        if (key.Length == 0 && address == cfg.BaseUrl && !(data.TryGetProperty("clearKey", out var clear) && clear.ValueKind == JsonValueKind.True)) key = EffectiveKey(cfg);
         using var request = new HttpRequestMessage(HttpMethod.Get, address + "/models");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));

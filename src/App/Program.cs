@@ -19,7 +19,7 @@ internal static class Program
             return 0;
         }
         using var mutex = new Mutex(true, "Local\\BGD.Zhiyu.Desktop", out var first);
-        if (!first) { MessageBox.Show("知屿已在运行，请切换至现有窗口。", "BGD · 知屿"); return 0; }
+        if (!first) { MessageBox.Show("知屿已在运行，请切换至现有窗口。", "知屿"); return 0; }
         try
         {
             var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BGD", "Zhiyu");
@@ -40,16 +40,16 @@ internal sealed class Dashboard : Form
     private readonly WebView2 view = new() { Dock = DockStyle.Fill, AllowExternalDrop = false };
     private readonly SemaphoreSlim gate = new(1);
     private const string ManagerUrl = "https://zhiyu.invalid/manager/index.html";
-    private bool closing, finished;
+    private bool closing, finished, upgrading, checkingClose;
     private Adapter[] adapters = Adapter.Discover();
 
     public Dashboard(Store store)
     {
         this.store = store;
-        updates = new Updates(store.Root, Assembly.GetExecutingAssembly().GetName().Version!, Close);
+        updates = new Updates(store.Root, Assembly.GetExecutingAssembly().GetName().Version!, () => { upgrading = true; Close(); });
         downloads = new ModelDownload(Path.Combine(store.Root, "models"));
         downloads.Completed += OnModelReady;
-        Text = "BGD · 知屿";
+        Text = "知屿";
         BackColor = Color.White;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
@@ -160,7 +160,16 @@ internal sealed class Dashboard : Form
     {
         if (finished) return;
         e.Cancel = true;
-        if (closing) return;
+        if (closing || checkingClose) return;
+        if (!upgrading && e.CloseReason == CloseReason.UserClosing && view.CoreWebView2 is { } web) {
+            checkingClose = true;
+            try {
+                if (await web.ExecuteScriptAsync("Boolean(window.zhiyuDirty)").WaitAsync(TimeSpan.FromSeconds(2)) == "true" &&
+                    MessageBox.Show(this,"AI 配置尚未保存，放弃更改并退出知屿？",Text,MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question,MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            } catch (Exception ex) { store.Log(ex.Message); }
+            finally { checkingClose = false; }
+        }
         closing = true;
         Enabled = false;
         NetworkChange.NetworkAddressChanged -= NetworkChanged;
@@ -189,7 +198,7 @@ internal sealed class Dashboard : Form
                         return new { x.Id, x.Name, x.Port, x.Lan, x.Ai, x.AutoRefresh, x.Home, x.Ignore, x.Sources,
                             x.PreferredAdapter, adapters, networkStatus = s?.NetworkStatus ?? "",
                             running = s != null, urls = s?.Urls ?? [], count = s?.Catalog.Docs.Count ?? 0,
-                            status = s?.Catalog.Status ?? "已停止", aiStatus = s?.AiStatus ?? "" };
+                            status = s?.Catalog.Status ?? "已停止", aiStatus = s?.AiStatus ?? "", aiSummary = s?.AiSummary ?? "" };
                     }).ToArray()
                 };
             case "pick":
@@ -211,6 +220,8 @@ internal sealed class Dashboard : Form
             }
             case "copy": Clipboard.SetText(Field("text")); return null;
             case "dataFolder": Open(store.Root); return null;
+            case "repository": Open("https://github.com/woaye168/bgd-zhiyu"); return null;
+            case "license": Open("https://github.com/woaye168/bgd-zhiyu/blob/main/LICENSE"); return null;
             case "logs": Open(store.LogPath); return null;
             case "aiGet": return AiService.ReadSettings(store.AiPath);
             case "aiProbe": return await AiService.ProbeAsync(store.AiPath,data,shutdown.Token);

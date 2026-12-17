@@ -17,19 +17,25 @@ const api = createServer(async (req,res) => {
   if (req.url === '/v1/models') {
     res.setHeader('Content-Type','application/json')
     res.end(JSON.stringify({data:[{id:'test-a'},{id:'test-b'}]}))
-  } else if (req.url === '/v1/chat/completions') {
+  } else if (req.url === '/v1/responses') {
     let data=''
     for await (const chunk of req) data += chunk
     res.setHeader('Content-Type','text/event-stream')
-    const {messages,model} = JSON.parse(data)
-    const tools = messages.filter(m=>m.role==='tool')
+    const {input,model,store} = JSON.parse(data)
+    assert.equal(store,false)
+    const tools = input.filter(m=>m.type==='function_call_output')
     const n = tools.length
     const doc = documents.find(d=>d.path.endsWith(n===0?'.md':'.csv'))
-    const delta = n<2 ? {tool_calls:[{id:`call_${n}`,index:0,type:'function',function:{
+    const answer = `战士的基础攻击力为 **78**，详见属性表 [2]。`
+    const item = n<2 ? {id:`fc_${n}`,call_id:`call_${n}`,type:'function_call',
       name:n===0?'get_doc':'search_csv',arguments:JSON.stringify(n===0?{id:doc.id}:{id:doc.id,query:'战士'})
-    }}]} : {content:`模型响应 ${model}`}
-    if (n===2) checkedBoth = tools[0].content.includes('角色设计') && tools[1].content.includes('战士') && tools[1].content.includes('78')
-    res.end('data: '+JSON.stringify({choices:[{delta,finish_reason:n<2?'tool_calls':'stop'}]})+'\n\ndata: [DONE]\n\n')
+    } : {id:'msg_1',type:'message',role:'assistant',content:[{type:'output_text',text:answer}]}
+    if (n===2) checkedBoth = model==='test-b' && tools[0].output.includes('角色设计') && tools[1].output.includes('战士') && tools[1].output.includes('78')
+    const event=(type,fields)=>res.write(`event: ${type}\ndata: ${JSON.stringify({type,...fields})}\n\n`)
+    if(n===2) event('response.output_text.delta',{delta:answer,output_index:0,content_index:0,item_id:item.id})
+    event('response.output_item.done',{item,output_index:0})
+    event('response.completed',{response:{status:'completed',output:[item],usage:{input_tokens:98,output_tokens:26}}})
+    res.end()
   } else res.writeHead(404).end()
 })
 api.listen(0,'127.0.0.1')
@@ -98,17 +104,21 @@ try {
   await toggle('AI 问答',false)
   assert.equal((await libInfo()).ai,false)
   await toggle('AI 问答',true)
-  await page.getByRole('button',{name:'AI 问答'}).waitFor()
+  await page.locator('.ask').waitFor()
+  await action('应用设置')
+  await ui.screenshot({path:join(profile,'settings.png')})
   await action('AI 配置')
   await action('刷新模型')
-  await ui.locator('#model-id').selectOption('test-b')
+  await ui.locator('#model-id').fill('test-b')
+  await ui.locator('#model-id').press('Tab')
   await ui.screenshot({path:join(profile,'ai.png')})
   await action('保存配置')
-  await page.getByRole('button',{name:'AI 问答'}).click()
+  await ui.locator('nav button').first().click()
+  await page.locator('.ask').click()
   await page.locator('.models').getByText('test-b').waitFor()
   await page.locator('.chat textarea').fill('参考角色设计，战士攻击力是多少？')
   await page.locator('.chat textarea').press('Enter')
-  await page.getByText('模型响应 test-b').waitFor()
+  await page.locator('.chat strong').getByText('78',{exact:true}).or(page.locator('.chat strong').filter({hasText:'78'})).first().waitFor()
   assert.ok(checkedBoth,'工具未能同时读取 Markdown 与 CSV')
   await page.screenshot({path:join(profile,'chat.png')})
   console.log('AI enabled live, model discovery, default selection and streaming passed')

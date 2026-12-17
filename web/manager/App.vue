@@ -3,24 +3,25 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Archive, BookOpen, Check, CircleAlert, Copy, DatabaseBackup, ExternalLink, FileText,
   Folder, FolderOpen, HardDrive, Library, Logs, Monitor, Network, Pencil, Play, Plus,
-  ChevronDown, Download, RefreshCw, RotateCw, Settings2, Sparkles, Square, Trash2, Waves, X
+  ChevronDown, ChevronRight, Github, RefreshCw, RotateCw, Scale, Settings2, Sparkles, Square, Trash2, Waves, X
 } from 'lucide-vue-next'
 import LibraryEditor from './LibraryEditor.vue'
 import AiSettings from './AiSettings.vue'
+import ToolMenu from './ToolMenu.vue'
 import { request } from './bridge.js'
 
 const settings = [
-  ['dataFolder', HardDrive, '数据目录', '查看知屿在本机保存的配置与数据。'],
-  ['logs', Logs, '运行日志', '查看站点启动、文档更新等运行记录。'],
-  ['backup', Archive, '备份配置', '保存知识库列表与路径配置。备份不包含原始文档和 AI 密钥。'],
-  ['restore', DatabaseBackup, '恢复配置', '从备份文件中恢复知识库列表与路径配置。']
+  ['dataFolder', HardDrive, '数据目录', '打开本地配置与索引所在文件夹'],
+  ['logs', Logs, '运行日志', '查看站点运行记录'],
+  ['backup', Archive, '备份配置', '仅备份知识库设置，不包含原始文档和密钥'],
+  ['restore', DatabaseBackup, '恢复配置', '从备份中恢复知识库设置']
 ]
 const state = ref({ libraries: [], version: '' })
 const selected = ref('')
 const current = computed(() => state.value.libraries.find(lib => lib.id === selected.value))
 const isSettings = ref(false)
 const aiEditor = ref(false)
-const aiConfigured = ref(false)
+const aiPage = ref(null)
 const switches = [
   ['ai', 'AI 问答', '在本机地址提供问答和语义检索'],
   ['lan', '局域网访问', '允许同一网络内的设备读取本站文档，仅在可信网络开启'],
@@ -73,16 +74,23 @@ async function refresh(savedId = '') {
   }
 }
 
-async function checkAi() {
-  try {
-    const result = await request('aiGet')
-    aiConfigured.value = !!(result.baseUrl && result.models.length && !result.warning)
-  } catch { aiConfigured.value = false }
+function navigate(target, libraryId) {
+  function go() {
+    aiEditor.value = false
+    if (target === 'new') editor.value = {}
+    else if (target === 'upgrade') update('installUpdate')
+    else {
+      isSettings.value = target === 'settings'
+      if (libraryId) selected.value = libraryId
+    }
+  }
+  if (aiPage.value) aiPage.value.leave(go)
+  else go()
 }
 
 async function aiSaved() {
   aiEditor.value = false
-  await Promise.all([refresh(),checkAi()])
+  await refresh()
   notify('AI 配置已保存')
 }
 
@@ -122,7 +130,6 @@ async function update(action) {
 
 onMounted(() => {
   refresh()
-  checkAi()
   readUpdate()
   poll = setInterval(() => {
     if (!document.hidden && !polling && !busy.value && !editor.value && !confirmation.value.open && !aiEditor.value) refresh()
@@ -153,7 +160,7 @@ async function run(action, data = {}) {
   } catch (e) {
     notify(e.message, true)
   } finally {
-    if (!['copy', 'open'].includes(action)) await refresh()
+    if (!['copy', 'open', 'repository', 'license'].includes(action)) await refresh()
     busy.value = ''
   }
 }
@@ -170,22 +177,22 @@ function confirmed() {
 
 <template>
   <aside>
-    <div class="brand"><span class="logo"><Waves /></span>BGD · 知屿</div>
-    <button class="new" :disabled="!initialized || !!busy" @click="editor = {}"><Plus />新建知识库</button>
+    <div class="brand"><span class="logo"><Waves /></span>知屿</div>
+    <button class="new" :disabled="!initialized || !!busy" @click="navigate('new')"><Plus />新建知识库</button>
     <div class="nav-title row spread">知识库 <span>{{ state.libraries.length }}</span></div>
     <nav aria-label="知识库">
-      <button v-for="item in state.libraries" :key="item.id" :title="item.name"
-          :class="{ active: !isSettings && item.id === selected }" @click="selected = item.id; isSettings = false">
+      <button v-for="item in state.libraries" :key="item.id" :title="item.name" :aria-label="item.name"
+          :class="{ active: !isSettings && item.id === selected }" @click="navigate('library',item.id)">
         <BookOpen /><span class="grow truncate">{{ item.name }}</span>
         <i v-if="item.running" class="dot" title="运行中"></i>
       </button>
     </nav>
     <div class="aside-footer">
-      <button :disabled="!!busy || !initialized" @click="aiEditor=true"><Sparkles/>AI 配置</button>
-      <button :class="{ active: isSettings }" @click="isSettings = true"><Settings2 />应用设置</button>
-      <div class="row versions">
-        <small v-if="state.version">v{{state.version}}</small>
-        <button v-if="available" class="upgrade" :disabled="!!busy" @click="update('installUpdate')" title="下载并安装更新，完成后自动重启知屿">
+      <button :class="{ active: isSettings }" @click="navigate('settings')" aria-label="应用设置">
+        <Settings2 />应用设置<small v-if="state.version">v{{state.version}}</small>
+      </button>
+      <div v-if="available || updateInfo.state==='downloading'" class="row versions">
+        <button v-if="available" class="upgrade" :disabled="!!busy" @click="navigate('upgrade')" title="下载并安装更新，完成后自动重启知屿">
           发现新版本 v{{nextVersion}}
         </button>
         <span v-else-if="updateInfo.state==='downloading'" class="progress" role="status"><RefreshCw class="spin"/>{{updateInfo.message || '正在下载更新…'}}</span>
@@ -193,34 +200,48 @@ function confirmed() {
     </div>
   </aside>
 
-  <main :key="isSettings ? 'settings' : selected">
-    <div class="page">
+  <main :key="aiEditor ? 'ai' : isSettings ? 'settings' : selected">
+    <div class="page" :class="{preferences:isSettings}">
       <div v-if="loadingError" role="alert" class="row error connection">
         <CircleAlert /><span class="grow">{{ loadingError }}</span><button @click="refresh()">重试</button>
       </div>
-      <template v-if="isSettings">
+      <AiSettings v-if="aiEditor" ref="aiPage" :libraries="state.libraries" @saved="aiSaved" @cancel="navigate('settings')" />
+      <template v-else-if="isSettings">
         <h1>应用设置</h1>
         <section>
-          <div class="setting row">
-            <Sparkles/><div class="grow"><h3>AI 配置</h3><p class="hint">选择问答模型、下载本地模型，指定启用 AI 的知识库。</p></div>
-            <button :disabled="!!busy" @click="aiEditor=true">配置 AI</button>
-          </div>
-          <div v-for="[action, Icon, title, text] in settings" :key="action" class="setting row">
-            <component :is="Icon" />
-            <div class="grow"><h3>{{ title }}</h3><p class="hint">{{ text }}</p></div>
-            <button :disabled="!!busy" @click="run(action)">
-              {{ busy === action ? '处理中…' : title }}
+          <h2>智能服务</h2>
+          <button class="setting row" aria-label="AI 配置" :disabled="!!busy || !initialized" @click="aiEditor=true">
+            <Sparkles/><span class="grow">AI 配置<small>星澜 · Astra 的问答模型、本地搜索与知识库授权</small></span><ChevronRight/>
+          </button>
+        </section>
+        <section>
+          <h2>数据管理</h2>
+          <div class="box">
+            <button v-for="[action, Icon, title, text] in settings" :key="action" class="setting row" :aria-label="title" :disabled="!!busy" @click="run(action)">
+              <component :is="Icon" />
+              <span class="grow">{{title}}<small>{{text}}</small></span>
+              <RefreshCw v-if="busy===action" class="spin"/><ChevronRight v-else-if="['backup','restore'].includes(action)"/><ExternalLink v-else/>
             </button>
           </div>
-          <div class="setting row">
-            <Download/>
-            <div class="grow">
-              <h3>版本更新 · {{state.version}}</h3>
-              <p role="status" class="hint runtime" :class="{error:updateInfo.state==='error'}">{{updateInfo.message || '启动时自动检查一次更新。'}}</p>
+        </section>
+        <section>
+          <h2>关于知屿</h2>
+          <div class="box about">
+            <div class="row">
+              <span class="logo"><Waves/></span>
+              <div class="grow"><h3>知屿 <small>v{{state.version}}</small></h3>
+                <small>作者　BGD · Aye 与 gpt 6.3 astra</small>
+              </div>
+              <button :disabled="updating || !!busy" @click="update('update')">
+                <RefreshCw v-if="updating" class="spin"/>{{updateInfo.state==='downloading'?'正在更新…':updating?'检查中…':'检查更新'}}
+              </button>
             </div>
-            <button :disabled="updating || !!busy" @click="update('update')">
-              <RefreshCw v-if="updating" class="spin"/>{{updateInfo.state==='downloading'?'正在更新…':updating?'检查中…':'检查更新'}}
-            </button>
+            <p v-if="updateInfo.message" role="status" class="hint runtime" :class="{error:updateInfo.state==='error'}">{{updateInfo.message}}</p>
+            <div class="row about-links">
+              <small class="grow">AI 助理　星澜 · Astra</small>
+              <button class="flat" @click="run('repository')"><Github/>GitHub</button>
+              <button class="flat" @click="run('license')"><Scale/>AGPL-3.0</button>
+            </div>
           </div>
         </section>
       </template>
@@ -246,23 +267,24 @@ function confirmed() {
             {{label}}<input type="checkbox" role="switch" :checked="current[field]" :disabled="!!busy" @change="toggle(field,$event)" />
           </label>
         </section>
-        <div v-if="current.ai" class="row ai-overview">
+        <div v-if="current.ai && current.aiSummary" class="row ai-overview" :title="current.aiStatus">
           <Sparkles/>
-          <span class="grow" role="status">{{ current.running && current.aiStatus ? current.aiStatus : !aiConfigured ? '请先配置支持工具调用的问答模型。' : current.running ? '在本机站点中提问' : '启动站点后可在本机提问' }}</span>
-          <button v-if="!aiConfigured" class="flat" :disabled="!!busy" @click="aiEditor=true">配置 AI</button>
-          <button v-else-if="current.running" class="flat" :disabled="!!busy" @click="run('open',{id:current.id,url:current.urls[0]})">打开本机链接<ExternalLink/></button>
+          <span class="grow truncate" role="status">{{current.aiSummary}}</span>
         </div>
 
         <section>
           <div class="row spread address-heading">
             <h2>访问地址</h2>
-            <label v-if="current.lan" class="row">首选网卡
-              <select aria-label="首选网卡" :value="current.preferredAdapter || ''" :disabled="!!busy" @change="toggle('preferredAdapter',$event)">
-                <option value="">自动选择</option>
-                <option v-if="current.preferredAdapter && !adapters.some(n=>n.id===current.preferredAdapter)" :value="current.preferredAdapter" disabled>原网卡不可用</option>
-                <option v-for="adapter in adapters" :key="adapter.id + adapter.address" :value="adapter.id">{{adapter.name}} · {{adapter.address}}</option>
-              </select>
-            </label>
+            <ToolMenu v-if="current.lan" label="访问设置" :icon="Settings2">
+              <label>首选网卡
+                <select aria-label="首选网卡" :value="current.preferredAdapter || ''" :disabled="!!busy" @change="toggle('preferredAdapter',$event)">
+                  <option value="">自动选择</option>
+                  <option v-if="current.preferredAdapter && !adapters.some(n=>n.id===current.preferredAdapter)" :value="current.preferredAdapter" disabled>原网卡不可用</option>
+                  <option v-for="adapter in adapters" :key="adapter.id + adapter.address" :value="adapter.id">{{adapter.name}} · {{adapter.address}}</option>
+                </select>
+              </label>
+              <small>只影响地址排序，其他可用网卡仍提供只读访问。</small>
+            </ToolMenu>
           </div>
           <div class="box">
             <div v-for="(url, index) in visibleUrls" :key="url" class="row address">
@@ -279,7 +301,7 @@ function confirmed() {
             </button>
             <p v-if="!current.urls?.length" class="hint inset">启动站点后可查看访问地址。</p>
           </div>
-          <p v-if="current.lan" class="hint runtime">{{current.networkStatus || (adapters.length > 1 ? '首选网卡仅影响地址排序，其他可用网卡也会提供只读访问。' : '同一局域网内的设备可只读访问本站，请仅在可信网络开启。')}}</p>
+          <p v-if="current.lan && current.networkStatus" class="hint runtime">{{current.networkStatus}}</p>
         </section>
         <section>
           <h2>文档源 <span class="count">{{ current.sources.length }}</span></h2>
@@ -294,7 +316,7 @@ function confirmed() {
               <button :disabled="!!busy" @click="editor = { library: current }"><FolderOpen />添加文档源</button>
             </div>
           </div>
-          <p class="hint runtime truncate" :title="current.home">首页　{{ current.home || '自动生成' }}</p>
+          <p v-if="current.home" class="hint runtime truncate" :title="current.home">首页　{{ current.home }}</p>
         </section>
       </template>
       <template v-else-if="initialized">
@@ -311,7 +333,6 @@ function confirmed() {
   </main>
 
   <LibraryEditor v-if="editor" :library="editor.library" @cancel="editor = null" @saved="saved" />
-  <AiSettings v-if="aiEditor" :libraries="state.libraries" @saved="aiSaved" @cancel="aiEditor=false" />
   <dialog ref="confirmation" class="confirmation" aria-labelledby="confirm-title">
     <h2 id="confirm-title">删除知识库？</h2>
     <p>将移除「{{ deleteTarget?.name }}」及其站点设置。原始文件和其他知识库不受影响。</p>
@@ -328,17 +349,29 @@ function confirmed() {
 
 <style scoped>
 .versions { margin:6px 0 2px 9px; min-height:24px; gap:6px; flex-wrap:wrap }
-.versions small { margin:0; font-variant-numeric:tabular-nums }
-.aside-footer button.upgrade { margin:0; width:auto; color:var(--accent); background:#ebeafd; font-weight:600; font-size:12px; padding:2px 6px }
+.aside-footer small { font-variant-numeric:tabular-nums }
+.aside-footer button.upgrade { margin:0; color:var(--accent); background:#ebeafd; font-weight:600; font-size:13px; padding:6px 10px; justify-content:center }
 .aside-footer button.upgrade:hover { background:#e3e1fc }
 .progress { display:flex; align-items:center; color:var(--accent); font-size:12px; gap:5px; overflow-wrap:anywhere }
 .ai-overview { margin-top:7px; min-height:26px; font-size:13px; color:var(--muted); overflow-wrap:anywhere }
-.ai-overview > svg,.ai-overview .flat { color:var(--accent) }
-.ai-overview .flat { padding:2px 5px }
+.ai-overview > svg { color:var(--accent) }
 .ai-overview + section { margin-top:14px }
 .address-heading { margin-bottom:9px }
-.address-heading label { font-size:12px; color:var(--muted); font-weight:400 }
-.address-heading select { font:inherit; color:#41424b; border:1px solid #dcdde3; border-radius:6px; padding:4px 6px; background:white; max-width:min(300px,38vw) }
+.address-heading label { font-size:13px; display:block; margin:5px }
+.address-heading small { display:block; margin:5px }
+.address-heading select { display:block; width:260px; margin:8px 0; font:inherit; font-weight:400; color:#41424b; border:1px solid #dcdde3; border-radius:6px; padding:6px; background:white }
+.preferences { padding-block:26px 20px }
+.preferences section { margin-top:19px }
+.preferences h2 { margin-bottom:8px }
+.setting { width:100%; justify-content:flex-start; padding:11px 15px; text-align:left; font-size:14px; font-weight:500; box-shadow:none; border-color:var(--line); border-radius:10px }
+.box .setting { border-radius:0; border:0 }
+.box .setting + .setting { border-top:1px solid var(--line) }
+.setting small { display:block; margin-top:1px; white-space:normal }
+.setting > svg:last-child { width:15px; height:15px; color:var(--muted) }
+.about { padding:13px 15px 8px }
+.about .logo { width:36px; height:36px }
+.about-links { margin-top:10px; padding-top:6px; border-top:1px solid var(--line) }
+.about-links button { color:var(--accent); gap:5px }
 button.more-addresses { width:100%; padding:7px; border-radius:0; border-top:1px solid var(--line); font-size:12px; color:var(--muted) }
 .more-addresses .opened { transform:rotate(180deg) }
 </style>

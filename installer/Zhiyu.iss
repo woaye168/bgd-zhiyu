@@ -1,10 +1,10 @@
 ; Build through scripts/package.ps1. Keep the installation ID stable across versions.
 #ifndef TestInstall
   #define InstallId "BGD.Zhiyu"
-  #define DisplayName "BGD · 知屿"
+  #define DisplayName "知屿"
 #else
   #define InstallId "BGD.Zhiyu.IsolatedTest"
-  #define DisplayName "BGD · 知屿安装测试"
+  #define DisplayName "知屿安装测试"
 #endif
 
 [Setup]
@@ -19,6 +19,7 @@ DefaultDirName={localappdata}\Programs\BGD-Zhiyu
 DisableDirPage=no
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
+UsePreviousTasks=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -50,8 +51,8 @@ Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "NOTICE.txt"; DestDir: "{app}"; DestName: "INSTALLER-NOTICE.txt"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\{#DisplayName}"; Filename: "{app}\Zhiyu.exe"; WorkingDir: "{app}"
-Name: "{userdesktop}\{#DisplayName}"; Filename: "{app}\Zhiyu.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userprograms}\{#DisplayName}"; Filename: "{app}\Zhiyu.exe"; WorkingDir: "{app}"; Check: CanCreateLink('{userprograms}')
+Name: "{userdesktop}\{#DisplayName}"; Filename: "{app}\Zhiyu.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: CanCreateLink('{userdesktop}')
 
 [Run]
 Filename: "{app}\Zhiyu.exe"; Description: "启动{#DisplayName}"; Flags: nowait postinstall skipifsilent; Check: ManualInstall
@@ -59,6 +60,43 @@ Filename: "{app}\Zhiyu.exe"; Description: "启动{#DisplayName}"; Flags: nowait 
 [Code]
 var
   Upgrading, Completed: Boolean;
+
+{ Only touch ordinary installer-created links to this particular installation. }
+function IsOurLink(const Path: String): Boolean;
+var
+  Shell, Shortcut: Variant;
+begin
+  Result := False;
+  if not FileExists(Path) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(Path);
+    Result := (CompareText(Shortcut.TargetPath, ExpandConstant('{app}\Zhiyu.exe')) = 0) and
+              (CompareText(Shortcut.WorkingDirectory, ExpandConstant('{app}')) = 0) and
+              (Shortcut.Arguments = '');
+  except
+    Log('Preserved unrecognized shortcut: ' + Path);
+  end;
+end;
+
+function CanCreateLink(const Folder: String): Boolean;
+var
+  Path: String;
+begin
+  Path := ExpandConstant(Folder + '\{#DisplayName}.lnk');
+  Result := not FileExists(Path) or IsOurLink(Path);
+end;
+
+procedure MigrateLink(const Folder: String; Selected: Boolean);
+var
+  OldPath, NewPath: String;
+begin
+  OldPath := ExpandConstant(Folder + '\BGD · {#DisplayName}.lnk');
+  NewPath := ExpandConstant(Folder + '\{#DisplayName}.lnk');
+  if Selected and not IsOurLink(NewPath) then Exit;
+  if IsOurLink(OldPath) then
+    if not DeleteFile(OldPath) then Log('Unable to remove legacy shortcut: ' + OldPath);
+end;
 
 function ManualInstall(): Boolean;
 begin
@@ -100,6 +138,8 @@ var
 begin
   if CurStep <> ssDone then Exit;
   Completed := True;
+  MigrateLink('{userprograms}', True);
+  MigrateLink('{userdesktop}', WizardIsTaskSelected('desktopicon'));
   if Upgrading then begin
     if not Exec(ExpandConstant('{app}\Zhiyu.exe'), '', ExpandConstant('{app}'),
                 SW_SHOWNORMAL, ewNoWait, ErrorCode) then

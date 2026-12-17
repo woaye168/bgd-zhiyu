@@ -7,14 +7,14 @@ public sealed partial class AiService
 {
     private static readonly object[] ToolDefinitions = BuildDefinitions();
     private static readonly HashSet<string> ToolNames = ToolDefinitions.Select(tool =>
-        JsonSerializer.SerializeToElement(tool).GetProperty("function").GetProperty("name").GetString()!).ToHashSet();
+        JsonSerializer.SerializeToElement(tool).GetProperty("name").GetString()!).ToHashSet();
 
     private static object[] BuildDefinitions()
     {
         object Tool(string name, string description, object properties, params string[] required) => new
         {
-            type = "function",
-            function = new { name, description, parameters = new { type = "object", properties, required, additionalProperties = false } }
+            type = "function", name, description, strict = false,
+            parameters = new { type = "object", properties, required, additionalProperties = false }
         };
         var id = new { type = "string", description = "当前库的文档 id，不是文件路径" };
         var offset = new { type = "integer", minimum = 0, description = "从 0 开始，翻页时传上次结果的 nextOffset" };
@@ -32,21 +32,71 @@ public sealed partial class AiService
         ];
     }
 
-    private sealed record Citation(string id, string title, string anchor);
+    private sealed record Citation(string id, string title, string anchor, int number);
     private sealed record ToolResult(object Body, string Summary, bool Ok = true);
 
     // One immutable view per question. No tool accepts a filesystem path, including CSV tools.
-    private sealed class ToolContext(AiService service, AiDoc[] docs, Passage[] passages, CancellationToken token)
+    private sealed class ToolContext(AiService service, AiDoc[] docs, Passage[] passages, Metrics metrics, CancellationToken token)
     {
         public List<Citation> Sources { get; } = [];
         public AiDoc? Find(string id) => docs.FirstOrDefault(d => d.Id == id);
 
+        public string Prompt(string currentId)
+        {
+            static object Describe(AiDoc d) => new { id = d.Id, title = d.Title[..Math.Min(90, d.Title.Length)], format = d.IsCsv ? "csv" : "md" };
+            string prompt = Instructions;
+            if (Find(currentId) is { } current) prompt += "\n当前文档：" + JsonSerializer.Serialize(Describe(current), ContextJson);
+            if (docs.Length is > 0 and <= 24)
+            {
+                var catalog = JsonSerializer.Serialize(docs.Select(Describe), ContextJson);
+                if (catalog.Length <= 3200) prompt += "\n本库目录：" + catalog;
+            }
+            return prompt;
+        }
+
         private int Cite(string id, string title, string anchor)
         {
-            int index = Sources.FindIndex(s => s.id == id && s.anchor == anchor);
-            if (index >= 0) return index + 1;
-            Sources.Add(new(id, title, anchor));
-            return Sources.Count;
+            lock (Sources)
+            {
+                int index = Sources.FindIndex(s => s.id == id && s.anchor == anchor);
+                if (index >= 0) return index + 1;
+                Sources.Add(new(id, title, anchor, Sources.Count + 1));
+                return Sources.Count;
+            }
+        }
+
+        // Keep the highest-ranked occurrence. Merge consecutive chunks only when
+        // they share a section and really are neighbours in the index snapshot.
+        private static IEnumerable<Passage> Consolidate(Passage[] indexed, Passage[] hits)
+        {
+            var seen = new HashSet<(string, string, string)>();
+            var selected = new HashSet<Passage>(hits, ReferenceEqualityComparer.Instance);
+            foreach (var hit in hits)
+            {
+                if (!selected.Remove(hit) || !seen.Add((hit.Id, hit.Anchor, hit.Text))) continue;
+                int index = Array.FindIndex(indexed, item => ReferenceEquals(item, hit));
+                var text = hit.Text;
+                for (int i = index - 1; i >= 0 && text.Length < 1150; i--)
+                {
+                    var prior = indexed[i];
+                    if (prior.Id != hit.Id || prior.Anchor != hit.Anchor || !selected.Remove(prior)) break;
+                    if (seen.Add((prior.Id, prior.Anchor, prior.Text))) text = Join(prior.Text, text);
+                }
+                for (int i = index + 1; index >= 0 && i < indexed.Length && text.Length < 1150; i++)
+                {
+                    var next = indexed[i];
+                    if (next.Id != hit.Id || next.Anchor != hit.Anchor || !selected.Remove(next)) break;
+                    if (seen.Add((next.Id, next.Anchor, next.Text))) text = Join(text, next.Text);
+                }
+                yield return hit with { Text = text };
+            }
+
+            static string Join(string left, string right)
+            {
+                int overlap = Math.Min(40, Math.Min(left.Length, right.Length));
+                while (overlap > 0 && !left.AsSpan(^overlap).SequenceEqual(right.AsSpan(0, overlap))) overlap--;
+                return left + (overlap >= 8 ? right[overlap..] : "\n" + right);
+            }
         }
 
         private static ToolResult Error(string message) => new(new { error = message }, message, false);
@@ -80,7 +130,8 @@ public sealed partial class AiService
                 if (name == "search_docs")
                 {
                     var indexed = passages.Length > 0 ? passages : docs.SelectMany(d => Split(d, token)).ToArray();
-                    var hits = service.Rank(query, token, indexed, Field(args, "mode") == "keyword")
+                    var ranked = service.Rank(query, token, indexed, Field(args, "mode") == "keyword", metrics.Search);
+                    var hits = Consolidate(indexed, ranked)
                         .Take(Number(args, "top_k", 5, 1, 8)).Select(p => new
                         {
                             id = p.Id, title = p.Title, anchor = p.Anchor, text = p.Text, format = Find(p.Id)?.IsCsv == true ? "csv" : "md",

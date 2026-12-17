@@ -3,12 +3,28 @@ import { computed, ref, watch } from 'vue'
 import { Copy, Check, Trash2, Undo2, RotateCw, LoaderCircle, BookOpen, ChevronRight } from 'lucide-vue-next'
 import { link } from './library.js'
 import { copy } from './markdown.js'
-import { splitStream } from './chat.js'
+import { splitStream, sourceGroups } from './chat.js'
 import ChatBlock from './ChatBlock.vue'
 
 const props = defineProps({ item:Object, dark:Boolean, paths:Map, busy:Boolean, active:Boolean, elapsed:Number })
 const emit = defineEmits(['remove','restore','retry','source'])
 const parts = computed(() => splitStream(props.item.content))
+const refs = computed(() => sourceGroups(props.item,props.paths))
+const visible = ref(new Set())
+function toggle(name) {
+  if (!visible.value.delete(name)) visible.value.add(name)
+}
+function duration(ms) {
+  return ms < 1000 ? `${Math.round(ms)} 毫秒` : `${Number((ms/1000).toFixed(2))} 秒`
+}
+const details = computed(() => {
+  const m = props.item.metrics || {}
+  return [ ['总耗时',m.totalMs,true], ['首次输出',m.firstTextMs,true], ['模型请求',m.requests],
+    ['工具调用',m.tools], ['向量化',m.embeddingMs,true], ['重排序',m.rerankMs,true],
+    ['输入 Token',m.inputTokens], ['输出 Token',m.outputTokens], ['缓存命中 Token',m.cachedTokens] ]
+    .filter(([,value]) => Number.isFinite(value))
+    .map(([name,value,time]) => [name,time ? duration(value) : value.toLocaleString('zh-CN')])
+})
 const feedback = ref('')
 let timeout
 async function copyMessage() {
@@ -26,32 +42,44 @@ const toolLabels = { search_docs:'搜索文档', get_doc:'读取文档', list_so
   <div class="message" :class="item.role">
     <div v-if="item.role==='user'" class="question">{{item.content}}</div>
     <template v-else>
-      <div v-if="active || item.tools?.length || item.elapsed != null" class="progress">
-        <button :disabled="!item.tools?.length" :aria-expanded="expanded" @click="expanded=!expanded">
+      <div v-if="active || item.tools?.length || item.elapsed != null || details.length" class="progress">
+        <button :disabled="!item.tools?.length && !details.length" :aria-expanded="expanded" @click="expanded=!expanded">
           <LoaderCircle v-if="active" class="spin" :size="14"/>
           <span>{{active ? item.stage || '正在生成回答' : item.error ? '处理结束' : '处理完成'}}</span>
           <span v-if="item.tools?.length">· {{item.tools.length}} 次工具调用</span>
-          <span>· {{active ? elapsed : item.elapsed}} 秒</span>
-          <ChevronRight v-if="item.tools?.length" :size="14"/>
+          <span v-if="active || item.elapsed != null || item.metrics?.totalMs != null">· {{active ? `${elapsed} 秒` : duration(item.metrics?.totalMs ?? item.elapsed * 1000)}}</span>
+          <ChevronRight v-if="item.tools?.length || details.length" :size="14"/>
         </button>
+        <dl v-if="expanded && details.length" class="metrics">
+          <template v-for="[name,value] in details" :key="name"><dt>{{name}}</dt><dd>{{value}}</dd></template>
+        </dl>
         <div v-if="expanded && item.tools?.length" class="tools">
           <div v-for="tool in item.tools" :key="tool.id">
             <LoaderCircle v-if="active && tool.status==='running'" :size="13" class="spin"/>
             <Check v-else-if="tool.status==='done'" :size="13"/>
             <span>{{toolLabels[tool.name] || tool.name}}</span>
             {{tool.status==='running' && !active ? '已中止' : tool.summary || (tool.status==='running' ? '执行中…':'完成')}}
+            <span v-if="tool.elapsedMs != null">{{duration(tool.elapsedMs)}}</span>
           </div>
         </div>
       </div>
-      <div class="markdown">
-        <ChatBlock v-for="part in parts" :key="part.start" :text="part.text" :incomplete="part.incomplete && active" :dark="dark"/>
+      <div class="markdown" @click="e => { if (e.target.closest('.citation')) emit('source',e) }">
+        <ChatBlock v-for="part in parts" :key="part.start" :text="part.text" :incomplete="part.incomplete && active" :dark="dark"
+          :source-map="!part.code && refs.sourceMap.size ? refs.sourceMap : null"/>
       </div>
       <div v-if="item.error" role="status" class="notice">{{item.error}}</div>
-      <div v-if="item.sources?.length" class="sources">
-        <a v-for="(source,n) in item.sources" :key="n" :href="link(source.id,source.anchor)"
-          :title="[paths.get(source.id),source.title].filter(Boolean).join(' · ')" @click="emit('source',$event)">
-          <BookOpen :size="13"/><span>{{source.title}}</span>
-        </a>
+      <div v-for="group in refs.groups" :key="group.name" class="references">
+        <button :aria-expanded="visible.has(group.name)" @click="toggle(group.name)">
+          <BookOpen :size="13"/>{{group.name}} · {{group.documents}} 篇文档 · {{group.entries.length}} 处<ChevronRight :size="14"/>
+        </button>
+        <div class="fold" :class="{shown:visible.has(group.name)}" :inert="!visible.has(group.name)">
+          <div><div class="sources">
+            <a v-for="source in group.entries" :key="source.key" :href="link(source.id,source.anchor)"
+              :title="source.detail" @click="emit('source',$event)">
+              <BookOpen :size="13"/>{{source.label}}<span>{{source.title}}</span>
+            </a>
+          </div></div>
+        </div>
       </div>
     </template>
     <div class="actions">

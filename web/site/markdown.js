@@ -2,11 +2,60 @@ import MarkdownIt from 'markdown-it'
 import mk from '@vscode/markdown-it-katex'
 import hljs from 'highlight.js/lib/common'
 import DOMPurify from 'dompurify'
-import { decode, relativeLink } from './library.js'
+import { decode, relativeLink, link } from './library.js'
 
 const md = new MarkdownIt({ html: false, linkify: true })
 md.use(mk.default || mk, { throwOnError: false, trust: false })
 const escape = md.utils.escapeHtml
+
+// CommonMark treats punctuation followed immediately by Han text as an opener.
+// Relax only the matching ** delimiters after tokenization, never raw code or URLs.
+md.inline.ruler2.before('balance_pairs', 'cjk_strong', state => {
+  const adjust = delimiters => {
+    for (let i = 0; i < delimiters.length; i++) {
+      const first = delimiters[i]
+      if (first.marker !== 42 || first.length !== 2) continue
+      const second = delimiters[++i]
+      if (!second) break
+      const before = state.tokens[first.token-1]?.content || ''
+      const after = state.tokens[second.token+1]?.content || ''
+      if (/[。！？；：、，…“”‘’《》「」『』【】（）,.!?;:"'][ \t]*$/u.test(before) && /^[\p{Script=Han}“‘「『《【（]/u.test(after)) {
+        first.close = second.close = true
+      }
+      if (/\p{Script=Han}$/u.test(before) && /^[“‘「『《【（"']/u.test(after)) {
+        first.open = second.open = true
+      }
+    }
+  }
+  adjust(state.delimiters)
+  for (const meta of state.tokens_meta) if (meta?.delimiters) adjust(meta.delimiters)
+})
+
+// Standard links, escaped brackets, inline code, math and fenced blocks take precedence.
+md.inline.ruler.after('link', 'citation', (state, silent) => {
+  if (!state.env.sourceMap || silent || state.linkLevel || state.src[state.pos] !== '[') return false
+  const match = /^\[([1-9]\d{0,8})\](?!\()/.exec(state.src.slice(state.pos))
+  if (!match || !state.env.sourceMap.has(+match[1])) return false
+  const token = state.push('citation', '', 0)
+  token.content = match[0]
+  token.meta = +match[1]
+  state.pos += match[0].length
+  return true
+})
+md.renderer.rules.citation = (tokens, i, options, env) => {
+  const source = env.sourceMap.get(tokens[i].meta)
+  return `<a class="citation" href="${escape(link(source.id,source.anchor))}" title="${escape(source.detail)}">${tokens[i].content}</a>`
+}
+
+export function citedNumbers(text, sourceMap) {
+  const used = new Set()
+  if (sourceMap.size && text.includes('[')) {
+    for (const token of md.parse(text, {sourceMap})) {
+      for (const child of token.children || []) if (child.type === 'citation') used.add(child.meta)
+    }
+  }
+  return used
+}
 md.renderer.rules.fence = (tokens, i) => {
   const { content, info } = tokens[i]
   const language = info.trim().split(/\s+/)[0]
@@ -17,8 +66,9 @@ md.renderer.rules.fence = (tokens, i) => {
 md.renderer.rules.table_open = () => '<div class="table-wrap"><table>'
 md.renderer.rules.table_close = () => '</table></div>'
 
-export function render(text, page, paths) {
-  const tokens = md.parse(text, {})
+export function render(text, page, paths, sourceMap) {
+  const env = { sourceMap }
+  const tokens = md.parse(text, env)
   const headings = []
   const seen = new Set()
   for (const [i, token] of tokens.entries()) {
@@ -57,7 +107,7 @@ export function render(text, page, paths) {
       }
     }
   }
-  const html = DOMPurify.sanitize(md.renderer.render(tokens, md.options, {}), { ADD_ATTR: ['target'] })
+  const html = DOMPurify.sanitize(md.renderer.render(tokens, md.options, env), { ADD_ATTR: ['target'] })
   return { headings, html }
 }
 

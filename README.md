@@ -1,4 +1,4 @@
-# BGD · 知屿
+# 知屿
 
 把本地 Markdown 文档和游戏 CSV 配置表组织成独立的只读站点。每个知识库都能单独启动，有自己的固定链接、搜索范围和索引。同一份文件可以同时出现在多个库里。
 
@@ -21,11 +21,11 @@
 
 ## 可选 AI
 
-1. 在桌面端打开「AI 配置」，填写 OpenAI 兼容服务的基础地址（通常以 `/v1` 结尾）和密钥。回环 HTTP 服务允许留空密钥。
-2. 点「刷新模型」获取列表并选择默认模型，也可以手动输入模型 ID。用工具调用检测确认模型支持流式 Tool Calling。检测只发测试指令，不发送文档。未按要求调用工具的模型会收到明确提示。
-3. 新建知识库默认开启 AI，旧库沿用保存的开关。AI 配置中可以批量选择知识库，也可在主页单独开关。保存后配置即时生效。用「打开站点」进入本机地址，右下角会出现「问 AI」。局域网链接不提供问答和语义检索。
+1. 打开「应用设置 → AI 配置」，填写支持 Responses API 的服务地址（通常以 `/v1` 结尾）和密钥。回环 HTTP 服务允许留空密钥。
+2. 刷新列表后选择或输入模型 ID，点击「测试」检查流式工具调用。检测只发测试指令，不发送文档。星澜使用 `POST /responses` 和 `store: false`，模型列表使用 `GET /models`。仅支持 Chat Completions 的服务无法问答。
+3. 新建知识库默认开启 AI，旧库沿用保存的开关。AI 配置中可以批量选择知识库，也可在主页单独开关。保存后配置即时生效。用「打开站点」进入本机地址，右下角会出现「问星澜」。局域网链接不提供问答和语义检索。
 
-问答面板支持浮窗、拉高、全屏、历史、导出 Markdown、重试、退回编辑、停止生成和问题导航。可展开工具记录查看本次查询的文档和表格。模型能在当前库内列出文件、搜索正文、分页读取文档、列出大纲、定位章节、分页读取和搜索 CSV。每次最多 16 轮，最长 5 分钟。点击出处可跳转到原文。
+星澜支持浮窗、拉高、全屏、历史、导出 Markdown、重试、退回编辑、停止生成和问题导航。展开处理记录可查看实际耗时和服务返回的用量。正文中的有效编号可跳转到原文。引用出处和检索资料默认折叠。星澜能在当前库内列出文件、搜索正文、分页读取文档、列出大纲、定位章节、分页读取和搜索 CSV。每次最多 16 轮，最长 5 分钟。
 
 本机配置文件 `ai.json` 会自动生成。已有的 `models` 列表继续有效，未指定默认模型时使用第一项。
 
@@ -54,7 +54,7 @@ Windows x64、PowerShell 7、Node.js 24、.NET 10 SDK。管理端使用 WinForms
 npm ci
 dotnet run --project tests/Tools -c Release
 dotnet run --project tests/Downloads -c Release
-./scripts/package.ps1 -Version 0.3.0
+./scripts/package.ps1 -Version 0.3.1
 node web/manager/smoke.mjs
 node web/site/smoke.mjs
 ```
@@ -62,7 +62,7 @@ node web/site/smoke.mjs
 打包脚本自动运行双库测试，输出目录为 `artifacts`。Windows 上可继续用脚本打印的测试目录执行真实桌面联测，替换下方示例目录为本次生成的目录。
 
 ```powershell
-node scripts/desktop.mjs artifacts/0.3.0/win-x64/Zhiyu.exe artifacts/test-<id>
+node scripts/desktop.mjs artifacts/0.3.1/win-x64/Zhiyu.exe artifacts/test-<id>
 ```
 
 ## 发布新版本
@@ -71,8 +71,8 @@ node scripts/desktop.mjs artifacts/0.3.0/win-x64/Zhiyu.exe artifacts/test-<id>
 
 ```powershell
 git push origin main
-git tag v0.3.1
-git push origin v0.3.1
+git tag v0.3.2
+git push origin v0.3.2
 ```
 
 启动时自动检查一次 GitHub 公开发行版，也可以在「应用设置」中手动检查。点击主界面版本号旁的新版提示，即可下载、校验并安装。升级前程序会停止运行中的站点，安装成功后自动重启桌面端。无需登录 GitHub。

@@ -62,7 +62,7 @@ internal sealed class Store
         Root = Directory.CreateDirectory(root).FullName;
         Items = File.Exists(FileName) ? Read(FileName) : [];
         AiService.EnsureConfig(AiPath);
-        Log("启动 BGD · 知屿");
+        Log("启动知屿");
     }
 
     public void Log(string message)

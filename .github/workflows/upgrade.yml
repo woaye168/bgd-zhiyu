@@ -6,6 +6,12 @@ jobs:
   upgrade:
     runs-on: windows-latest
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        desktop: [true, false]
+    env:
+      DESKTOP_SHORTCUT: ${{ matrix.desktop }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -13,14 +19,18 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: 10.0.x
-      - name: Install previously released v0.2.0 on a clean runner
+      - name: Install previously released v0.3.0 on a clean runner
         shell: pwsh
         run: |
-          $name = 'BGD-Zhiyu-v0.2.0-win-x64-Setup.exe'
-          Invoke-WebRequest "https://github.com/woaye168/bgd-zhiyu/releases/download/v0.2.0/$name" -OutFile $name
-          if ((Get-FileHash $name).Hash -ne '3d247c84ca5f972454f978f0c97fcf34fc07d1cc620df611cfc41136b7b62e5d') { throw 'Old installer checksum failed' }
-          $process = Start-Process "./$name" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          $name = 'BGD-Zhiyu-v0.3.0-win-x64-Setup.exe'
+          Invoke-WebRequest "https://github.com/woaye168/bgd-zhiyu/releases/download/v0.3.0/$name" -OutFile $name
+          if ((Get-FileHash $name).Hash -ne '8b71340273f032a3b4582e58741c2f3c1f5b1330c0940ca871e2f768cfd7fb2a') { throw 'Old installer checksum failed' }
+          $desktop = [bool]::Parse($env:DESKTOP_SHORTCUT)
+          $task = if ($desktop) { '/TASKS=desktopicon' } else { '/TASKS=!desktopicon' }
+          $process = Start-Process "./$name" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART $task" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw 'Installation failed' }
+          if (!(Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Programs')) 'BGD · 知屿.lnk'))) { throw 'Legacy Start menu shortcut missing' }
+          if ((Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'BGD · 知屿.lnk')) -ne $desktop) { throw 'Legacy desktop selection incorrect' }
           $runtime = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
           if (!(Test-Path "$runtime\*\msedgewebview2.exe")) {
             Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile webview.exe
@@ -38,20 +48,33 @@ jobs:
           Set-Content -LiteralPath $libs -Value '[{"id":"6a369b0bf910442499062be2ed80bbfa","name":"迁移测试","port":31333,"ai":false}]'
           $hash = (Get-FileHash $libs).Hash
           dotnet build tests/Upgrade -c Release -o $app
+          if ($LASTEXITCODE) { throw 'Upgrade harness build failed' }
           dotnet "$app\Upgrade.dll"
           if ($LASTEXITCODE) { throw 'Update failed' }
-          $expected = [version](Get-Content "$app\expected-version.txt")
+          $expected = [version]([IO.File]::ReadAllText("$app\expected-version.txt"))
           $deadline = (Get-Date).AddMinutes(2)
           do {
             $running = Get-Process Zhiyu -ErrorAction SilentlyContinue | Where-Object Path -eq "$app\Zhiyu.exe"
-            if ($running) { break }
+            if ($running -and $running.MainWindowHandle -ne 0) { break }
             Start-Sleep -Milliseconds 500
           } while ((Get-Date) -lt $deadline)
-          if (!$running) { throw 'Missing restarted app' }
+          if (!$running -or !$running.MainWindowHandle) { throw 'Missing restarted app window' }
           $version = (Get-Item "$app\Zhiyu.exe").VersionInfo.FileVersion
           if (([version]$version).ToString(3) -ne $expected.ToString(3)) { throw "Unexpected version $version" }
           if ((Get-FileHash $libs).Hash -ne $hash) { throw 'Profile changed' }
-          Write-Host "Confirmed restart into $version and byte-for-byte preservation of the library settings"
+          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BGD.Zhiyu_is1'
+          if ($entry.DisplayName -ne '知屿' -or $entry.InstallLocation.TrimEnd('\') -ne $app -or $entry.DisplayVersion -ne $expected.ToString(3)) { throw 'Unexpected uninstall entry' }
+          $desktop = [bool]::Parse($env:DESKTOP_SHORTCUT)
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($location in 'Programs','DesktopDirectory') {
+            $folder = [Environment]::GetFolderPath($location)
+            if (Test-Path -LiteralPath "$folder\BGD · 知屿.lnk") { throw "Stale shortcut in $folder" }
+            $new = "$folder\知屿.lnk"
+            $required = $location -eq 'Programs' -or $desktop
+            if ((Test-Path -LiteralPath $new) -ne $required) { throw "Incorrect shortcut selection in $folder" }
+            if ($required -and $shell.CreateShortcut($new).TargetPath -ne "$app\Zhiyu.exe") { throw "Wrong shortcut target in $folder" }
+          }
+          Write-Host "Confirmed restart into $version, unchanged profile, uninstall entry, and migrated shortcuts (desktop=$desktop)"
       - name: Report test runner state
         if: failure()
         shell: pwsh

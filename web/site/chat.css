@@ -1,6 +1,9 @@
 .chat,.ask { position:fixed; right:22px; bottom:22px; display:flex; box-shadow:var(--shadow) }
 .ask { align-items:center; gap:7px; background:var(--accent); color:var(--bg); font-weight:600; padding:12px 17px; border-radius:30px; z-index:19 }
 .ask:hover { color:var(--bg); filter:brightness(1.1) }
+.astra { width:22px; height:22px; flex-shrink:0 }
+.chat .empty .astra { width:54px; height:54px; filter:drop-shadow(0 6px 7px var(--edge)) }
+.chat .toolbar button .astra { width:26px; height:26px }
 .chat {
   --mist:color-mix(in srgb,var(--bg) 86%,transparent);
   --edge:color-mix(in srgb,var(--ink) 13%,transparent);
@@ -23,6 +26,8 @@ html:has(.chat.full) { overflow:hidden }
 .chat .toolbar button svg { width:17px; height:17px }
 .chat .models { min-width:0; margin-right:auto }
 .chat .models>button { max-width:100%; color:var(--ink) }
+.chat .models>button>span { display:grid; text-align:left; min-width:0; line-height:1.35 }
+.chat .models b { font-weight:400; color:var(--muted); font-size:12px }
 .chat .models>button svg:first-child,.chat .empty svg { color:var(--accent) }
 .chat .models b,.chat .dock span,.chat .session button:first-child,.chat .compose span,.chat .sources span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .chat .popover,.chat .confirm>div,.chat .bottom { background:var(--bg); border:1px solid var(--edge); box-shadow:var(--shadow); border-radius:16px; padding:6px; overflow:auto; overscroll-behavior:contain }
@@ -59,7 +64,19 @@ html:has(.chat.full) { overflow:hidden }
 .chat .tools { border-left:2px solid var(--edge); padding-left:12px; margin-top:6px; max-height:160px; overflow:auto }
 .chat .tools>div { padding:4px 0 }
 .chat .tools span { color:var(--ink); margin:0 8px 0 5px }
-.chat .sources { display:flex; flex-wrap:wrap; gap:5px; margin-top:14px }
+.chat .metrics { display:grid; grid-template-columns:auto auto; width:fit-content; gap:4px 22px; margin:6px 0 10px; padding:3px 12px; border-left:2px solid var(--edge) }
+.chat .metrics dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; color:var(--ink) }
+.chat .references { color:var(--muted); font-size:12px; margin-top:5px }
+.chat .references>button { padding:5px 6px; margin-left:-6px }
+.chat .references>button svg:last-child { transition:transform .16s ease }
+.chat .references>button[aria-expanded=true] svg:last-child { transform:rotate(90deg) }
+.chat .fold { display:grid; grid-template-rows:0fr; opacity:0; transition:grid-template-rows .18s ease, opacity .18s ease }
+.chat .fold>div { min-height:0; overflow:hidden }
+.chat .fold.shown { grid-template-rows:1fr; opacity:1 }
+@media(prefers-reduced-motion:reduce) { .chat .fold,.chat .references>button svg:last-child { transition:none } }
+.chat .markdown .citation { display:inline-block; padding:0 4px; margin-inline:2px; border-radius:5px; font-size:.82em; color:var(--accent); background:var(--wash); font-variant-numeric:tabular-nums; text-decoration:none }
+.chat .markdown .citation:hover { text-decoration:underline }
+.chat .sources { display:flex; flex-wrap:wrap; gap:5px; margin:8px 0 4px }
 .chat .sources a { display:flex; align-items:center; max-width:100%; gap:6px; background:var(--wash); color:var(--accent); font-size:12px; padding:4px 9px; border-radius:9px }
 .chat .sources a:hover { text-decoration:underline }
 .chat .notice,.chat [role=alert] { font-size:13px; color:var(--muted); padding-block:8px }

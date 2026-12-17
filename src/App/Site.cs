@@ -25,6 +25,8 @@ internal sealed class Site : IAsyncDisposable
     public string NetworkStatus { get; private set; } = "";
     public Catalog Catalog { get; }
     public string AiStatus => ai is { } current ? $"{current.ChatStatus} · {current.Status}" : "未启用";
+    public string AiSummary => ai is not { } current ? "" : !current.Enabled ? "AI 问答尚未配置" :
+        $"{current.Models[0]} · {current.Status.Split('·')[0].Trim()}";
 
     public Site(Library lib, Store store)
     {

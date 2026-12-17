@@ -27,6 +27,9 @@ jobs:
       - name: Test AI tools and resumable downloads with local fixtures
         run: |
           dotnet run --project tests/Tools -c Release
+          if ($LASTEXITCODE) { throw 'Responses tests failed' }
+          dotnet run --project tests/Search -c Release
+          if ($LASTEXITCODE) { throw 'Search tests failed' }
           dotnet run --project tests/Downloads -c Release
       - name: Build, verify independent sites and package
         shell: pwsh
@@ -63,5 +66,5 @@ jobs:
           file="BGD-Zhiyu-${GITHUB_REF_NAME}-win-x64-Setup.exe"
           sha256sum -c "$file.sha256"
           gh release create "$GITHUB_REF_NAME" "$file" "$file.sha256" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "BGD · 知屿 $GITHUB_REF_NAME" --generate-notes \
+            --verify-tag --title "知屿 $GITHUB_REF_NAME" --generate-notes \
             --notes 'Windows x64 · 运行 Setup.exe 即可安装或升级。更新保留知识库配置，需要 Microsoft Edge WebView2 运行时。'

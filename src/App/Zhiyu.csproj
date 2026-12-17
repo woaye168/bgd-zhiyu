@@ -5,8 +5,8 @@
     <OutputType>WinExe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.3.0</Version>
-    <Product>BGD · 知屿</Product>
+    <Version>0.3.1</Version>
+    <Product>知屿</Product>
     <Company>BGD</Company>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <ApplicationIcon>zhiyu.ico</ApplicationIcon>
