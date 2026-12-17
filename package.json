@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build"
+    "build": "vite build",
+    "inspect": "node scripts/inspect.mjs",
+    "check": "node scripts/inspect.mjs --check && node --test scripts/inspect.test.mjs"
   },
   "dependencies": {
     "@tiptap/core": "^3.35.2",

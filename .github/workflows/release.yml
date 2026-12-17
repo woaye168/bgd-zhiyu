@@ -24,6 +24,8 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: npm ci --no-audit --no-fund
+      - name: Check project guides and cross-window contracts
+        run: npm run check
       - name: Test Office formats and safe file access
         run: ./scripts/test.ps1 -Scope Files
       - name: Test AI tools and resumable downloads with local fixtures

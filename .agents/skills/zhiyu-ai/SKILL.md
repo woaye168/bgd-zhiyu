@@ -5,7 +5,7 @@ description: 修改知屿星澜的 Responses 流、只读工具、检索策略�
 
 # 星澜问答
 
-从仓库根目录运行命令。协议边界见 `docs/architecture.md`。排查时可以沿一次请求选取对应层。
+`npm run inspect -- site.chat` 定位问答调用和路由，协议边界见 `docs/architecture.md`。
 
 - 读者的 `/api/chat` 接收历史和当前文档 ID。`Site.cs` 检查本机或已授权局域网监听，访客请求中只转发问题和文档 ID。上游是 `POST <baseUrl>/responses`，工具名在 `Tools.cs`，模型发现单独访问 `/models`。
 - `Rows.cs` 负责原始行和工作表。TXT `t-N`、XLSX `x-可见工作表序号-原始行号` 和 DOCX `h-N` 必须与全文搜索及阅读页一致。工作表从 0、原始行从 1 计数。缓存命中率用全部请求的命中总量除以输入总量，缺少任何一轮用量时避免显示臆测数字。

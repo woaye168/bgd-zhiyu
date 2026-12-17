@@ -68,7 +68,7 @@ API Key 可用环境变量 `ZHIYU_API_KEY` 提供，也可通过界面保存在�
 
 维护者可从 [项目导航](AGENTS.md)、[架构与决策](docs/architecture.md)、[问答性能实测](docs/benchmark-0.3.1.md) 和 [跨格式与缓存实测](docs/benchmark-0.4.0.md) 开始。项目技能位于 [`.agents/skills`](.agents/skills)。
 
-Windows x64、PowerShell 7、Node.js 24、.NET 10 SDK。管理端使用 WinForms + WebView2，两个 Vue 入口由 Vite 编译。Kestrel 按库提供只读站点。
+Windows x64、PowerShell 7.3+、Node.js 24、.NET 10 SDK。桌面端使用 WinForms + WebView2。Vite 编译管理端、阅读站点和编辑器三个 Vue 入口。Kestrel 按库提供只读站点。
 
 ```powershell
 npm ci
@@ -77,7 +77,11 @@ npm ci
 ./scripts/package.ps1 -Version 0.4.1
 ```
 
-打包脚本自动运行双库测试，输出目录为 `artifacts`。分范围测试需要 PowerShell 7.3+。桌面联测会创建临时资料，输出真实窗口截图。
+安装依赖后，`npm run inspect -- editor.save` 可离线查看当前调用位置、处理分支和关联测试。也可按 `editor`、`manager`、`site` 列出操作，再查 `manager.files`、`site.sheet` 等具体入口。查询只读工作区源码，无需生成索引。
+
+`npm run check` 单独运行维护指引和跨端检查，已接入默认测试与发布工作流。检查识别当前 WebView2 分发写法、站点 GET/POST 路由和可确定的字段名。动态路径、展开对象及响应行为需要结合对应模块测试验证。改动分发写法时，可在 `scripts/inspect/` 调整提取规则并补充 `scripts/inspect.test.mjs` 样例。
+
+打包脚本自动运行双库测试，输出目录为 `artifacts`。桌面联测会创建临时资料，输出真实窗口截图。
 
 ## 发布新版本
 

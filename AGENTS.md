@@ -2,25 +2,24 @@
 
 知屿为 Windows 用户把 Markdown、CSV、TXT、XLSX 和 DOCX 组织为独立站点。本机桌面支持编辑已有 Markdown。优先保持轻量、少配置、少重复入口。星澜是助手名，实际模型由用户选择。
 
-## 从哪里改
+## 按任务定位
 
-| 场景 | 入口 | 关联代码 |
+跨端查询用 `npm run inspect -- editor.save` 查调用、字段、处理位置和测试。`manager.save` 保存库配置，两者共用 `web/manager/bridge.js` 但窗口独立。只传 `editor`、`manager` 或 `site` 可列出操作。查询即时读取源码，动态路径和展开对象需结合实现判断。
+
+| 场景 | 入口 | 按需打开 `.agents/skills/<名称>/SKILL.md` |
 |---|---|---|
-| 库列表、设置、开关 | `web/manager/App.vue` | `bridge.js` 通过 WebView2 发消息给 `src/App/Program.cs` 的 `DispatchAsync` |
-| 独立站点、网络监听 | `src/App/Site.cs` | `Adapters.cs`、`Library.cs`、`src/Content/Catalog.cs` |
-| 导航、全文检索、图片 | `web/site/App.vue` | `src/Content/Search.cs`、`Images.cs` |
-| 星澜回答与引用 | `web/site/Chat.vue`、`ChatMessage.vue` | `src/Ai/Chat.cs`、`Responses.cs`、`Tools.cs` |
-| 语义索引和下载 | `src/Ai/AiService.cs` | `BgeModel.cs`、`ModelDownload.cs`、`Settings.cs` |
-| 安装、升级 | `installer/Zhiyu.iss` | `src/App/Updates.cs`、`.github/workflows/` |
-| 文件工具和编辑窗口 | `web/manager/FileBrowser.vue`、`web/editor` | `src/App/FileTools.cs`、`EditorWindow.cs`、`src/Files` |
-| 混合节点、往返和定位 | `web/editor/hybrid.js`、`nodes.js`、`position.js` | `src/Files/EditorImages.cs`、`web/editor/media.js` |
-| Word、Excel、纯文本 | `src/Content/OfficePackage.cs`、`Word.cs`、`Workbook.cs` | `web/site/Workbook.vue`、`PlainText.vue`、`src/Ai/Rows.cs` |
+| 需求取舍、交互 | 当前用户目标和相邻界面 | `zhiyu-product`、`zhiyu-ui` |
+| 库设置、文件列表 | `web/manager`、`src/App/Program.cs`、`manager.files` | `zhiyu-ui` |
+| Markdown 编辑与保存 | `web/editor`、`src/App/EditorWindow.cs`、`src/Files` | `zhiyu-editor` |
+| 阅读、解析、检索 | `web/site`、`src/App/Site.cs`、`src/Content` | `zhiyu-ui` |
+| 问答、索引与下载 | `web/site/Chat.vue`、`src/Ai` | `zhiyu-ai`、`zhiyu-models` |
+| 验证、安装与更新 | `scripts/test.ps1`、`installer/Zhiyu.iss`、`src/App/Updates.cs` | `zhiyu-testing`、`zhiyu-release` |
 
 ## 本地开发
 
 Windows x64、PowerShell 7.3+、Node 24、.NET 10 SDK、Edge 和 WebView2。仓库根执行 `npm ci`。`npm run build` 一次构建三个入口，随后 `dotnet build src/App -c Release` 将构建产物放进桌面程序。Vite 单独运行没有管理桥和站点 API。
 
-`./scripts/test.ps1 -Scope Manager`、`Reader` 或 `Editor` 运行相应浏览器检查。`-Scope AI` 使用模拟服务和本地样例，`Files` 覆盖 Office 和文件冲突。省略参数运行这五组。`-Scope Desktop` 另行打包并验证隔离的真实桌面、站点和模拟 Responses 服务。
+`./scripts/test.ps1 -Scope Editor` 等按影响范围验证。省略参数包含 `npm run check` 和五组常规回归，真实桌面另用 `-Scope Desktop`。改动通信形式或维护指引时，留意检查结果。边界和设计原因见[架构说明](docs/architecture.md)。
 
 ## 需要保留的行为
 
@@ -29,7 +28,3 @@ Windows x64、PowerShell 7.3+、Node 24、.NET 10 SDK、Edge 和 WebView2。仓�
 - 编辑器只预览已绑定本地目录内的授权图片。保持未修改块的源码和换行，预览失败仍能取回原文。改动定位逻辑时，用屏外旧光标、折行和媒体异步加载检查双向位置。
 - `%LOCALAPPDATA%\BGD\Zhiyu` 属于用户。用自动生成的隔离目录做测试。私有配置、真实文档、模型权重和带密钥的请求都不能进入日志、测试样例或 Git。
 - `BGD-Zhiyu` 文件名、应用标识和更新包命名被旧客户端依赖。修改品牌时保持这些兼容字段，迁移测试覆盖已关闭 AI 的旧库及桌面图标选择。
-
-## 深入维护
-
-参见 [架构与决策](docs/architecture.md) 和 [性能记录](docs/benchmark-0.3.1.md)。专用流程放在 `.agents/skills/` 下，按需打开 `zhiyu-ai`、`zhiyu-testing`、`zhiyu-models` 或 `zhiyu-release` 中的 `SKILL.md`。修改接口或验证命令时同步相应入口。

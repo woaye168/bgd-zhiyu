@@ -1,9 +1,10 @@
 #requires -Version 7.3
-param([ValidateSet('All','AI','Reader','Manager','Desktop','Files','Editor')][string]$Scope='All')
+param([ValidateSet('All','AI','Reader','Manager','Desktop','Files','Editor','Knowledge')][string]$Scope='All')
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
+    if ($Scope -in 'All','Knowledge') { npm run check }
     if ($Scope -in 'All','AI') {
         foreach ($name in 'Tools','Search','Downloads') { dotnet run --project "tests/$name" -c Release }
     }
