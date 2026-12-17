@@ -9,6 +9,7 @@ import { once } from 'node:events'
 // Use only a generated smoke-test directory. Never open the user's normal profile.
 const exe = resolve(process.argv[2])
 const profile = resolve(process.argv[3])
+const realLan = process.argv[4] === '--real-lan'
 assert.match(profile, /[\\/]artifacts[\\/]runs[\\/][a-f0-9]{32}[\\/]profile$/)
 assert.equal(exe,resolve(profile,'../build/Zhiyu.exe'))
 const libs = JSON.parse(await readFile(join(profile, 'libraries.json'), 'utf8'))
@@ -52,7 +53,7 @@ libs[1].sources.push({name:'共用笔记',id:'2a1d30db96fb4ecf994a96b75e8f730a',
 libs[1].autoRefresh=false
 await writeFile(join(profile,'libraries.json'),JSON.stringify(libs))
 await writeFile(settings, JSON.stringify({baseUrl:`http://127.0.0.1:${api.address().port}/v1`,apiKey:'',models:['test-a'],embeddingDir:'',rerankerDir:''}))
-const processApp = spawn(exe, ['--preview', profile], {stdio:'inherit', env:{...process.env,
+const processApp = spawn(exe, [realLan ? '--preview-lan' : '--preview', profile], {stdio:'inherit', env:{...process.env,
   ZHIYU_API_KEY:'',
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0'}})
 let desktop, browser
@@ -152,9 +153,13 @@ try {
   }
   const revision=(await libInfo()).revision
   await toggle('局域网访问',true)
-  const lan = (await ui.locator('.address code').allTextContents())[1]
-  if (lan) {
+  const addresses = await ui.locator('.address code').allTextContents()
+  const lan = addresses[1]
+  assert.ok(lan,'Guest endpoint was not created')
+  if (!realLan) assert.deepEqual(addresses,[base,`http://127.0.0.2:${libs[0].port}/`])
+  {
     const guest=await (await fetch(lan+'api/library')).json()
+    assert.equal(guest.local,false)
     assert.equal(guest.ai,true)
     assert.deepEqual(guest.models,[])
     const ask=()=>fetch(lan+'api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:'test-b',messages:[{role:'user',content:'测试问答'}]})})
@@ -168,7 +173,7 @@ try {
     while ((await (await fetch(lan+'api/library')).json()).ai && Date.now()<deadline) await new Promise(r=>setTimeout(r,100))
     assert.equal((await ask()).status,403)
     assert.equal((await libInfo()).ai,true)
-    console.log('LAN model restriction, hidden settings and live revocation passed')
+    console.log(`${realLan ? 'LAN' : 'Loopback guest'} model restriction, hidden settings and live revocation passed`)
   }
   await toggle('局域网访问',false)
   await toggle('自动刷新',false)

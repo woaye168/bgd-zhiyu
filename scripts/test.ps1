@@ -1,7 +1,8 @@
 #requires -Version 7.3
-param([ValidateSet('All','AI','Reader','Manager','Desktop','Files','Editor','Knowledge')][string]$Scope='All')
+param([ValidateSet('All','AI','Reader','Manager','Desktop','Files','Editor','Knowledge')][string]$Scope='All', [switch]$RealLan)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
+if ($RealLan -and $Scope -ne 'Desktop') { throw '-RealLan requires -Scope Desktop' }
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     if ($Scope -in 'All','Knowledge') { npm run check }
@@ -29,9 +30,11 @@ try {
             npm run build -- --logLevel warn
             dotnet publish src/App/Zhiyu.csproj -c Release --self-contained true -r win-x64 -o $out
             $app=Join-Path $out 'Zhiyu.exe'
-            $process=Start-Process $app -ArgumentList "--smoke `"$testProfile`"" -PassThru -Wait
+            $mode = if ($RealLan) { '--smoke-lan' } else { '--smoke' }
+            $process=Start-Process $app -ArgumentList "$mode `"$testProfile`"" -PassThru -Wait
             if ($process.ExitCode) { throw "Smoke test failed. Inspect $run/error.log" }
-            node scripts/desktop.mjs $app $testProfile
+            $options = if ($RealLan) { '--real-lan' }
+            node scripts/desktop.mjs $app $testProfile @options
             $state = 'success'
         } finally {
             node scripts/artifacts.mjs finish $run $state $owner

@@ -55,6 +55,9 @@ internal static class Smoke
                 await first.ApplyAsync(a with { Lan=true, AutoRefresh=false });
                 Check(first.Urls[0]==url && first.Catalog.Revision==snapshot, "开启局域网意外重启了本地站点");
                 var lanLinks = first.Urls.Skip(1).ToArray();
+                Check(lanLinks.Length > 0, "未能建立访客监听，请检查端口或可用的私网网卡");
+                if (Adapter.TestLoopback)
+                    Check(lanLinks.SequenceEqual([$"http://{Adapter.GuestLoopback}:{a.Port}/"]), "访客测试未隔离");
                 foreach (var link in lanLinks) {
                     var lan = JsonSerializer.Deserialize<JsonElement>(await http.GetStringAsync(link+"api/library"));
                     Check(lan.GetProperty("semantic").GetBoolean() && !lan.GetProperty("ai").GetBoolean() &&

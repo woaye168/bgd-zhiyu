@@ -41,6 +41,8 @@ internal sealed class Site : IAsyncDisposable
     private async Task ListenAsync(string address)
     {
         var local = address == "127.0.0.1";
+        if (Adapter.TestLoopback && !local && address != Adapter.GuestLoopback)
+            throw new InvalidOperationException("隔离测试仅允许本机回环监听");
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions {
             Args = [], ContentRootPath = AppContext.BaseDirectory
         });
@@ -159,13 +161,15 @@ internal sealed class Site : IAsyncDisposable
 
     private void MapRoutes(WebApplication app, string address, bool local)
     {
+        bool CanConnect(IPAddress ip) => local ? IPAddress.IsLoopback(ip) : library.Lan &&
+            (Adapter.TestLoopback && address == Adapter.GuestLoopback ? IPAddress.IsLoopback(ip) : Adapter.IsPrivate(ip));
         bool CanAsk() => library.Ai && (local || library.Lan && library.LanAi);
         var root = Path.Combine(AppContext.BaseDirectory, "web");
         app.Use(async (ctx,next) => {
             var req = ctx.Request;
             var host = req.Host.Host;
             if (req.Host.Port != library.Port || (host != address && !(local && host == "localhost")) ||
-                ctx.Connection.RemoteIpAddress is not { } ip || (local ? !IPAddress.IsLoopback(ip) : !library.Lan || !Adapter.IsPrivate(ip)) ||
+                ctx.Connection.RemoteIpAddress is not { } ip || !CanConnect(ip) ||
                 (req.Headers.TryGetValue("Origin", out var origin) && origin.ToString() != "http://" + req.Host))
             { ctx.Response.StatusCode = 403; return; }
             ctx.Response.Headers.XContentTypeOptions = "nosniff";

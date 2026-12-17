@@ -7,6 +7,11 @@ namespace Zhiyu;
 
 internal sealed record Adapter(string Id, string Name, string Address)
 {
+    // Only set at process startup for isolated smoke/preview runs. Keep the guest
+    // listener separate from the trusted 127.0.0.1 listener, even when offline.
+    internal const string GuestLoopback = "127.0.0.2";
+    internal static bool TestLoopback { get; set; }
+
     [DllImport("iphlpapi.dll")]
     private static extern uint GetBestInterface(uint destination, out uint index);
 
@@ -19,6 +24,7 @@ internal sealed record Adapter(string Id, string Name, string Address)
 
     public static Adapter[] Discover()
     {
+        if (TestLoopback) return [new("test-loopback", "本机访客测试", GuestLoopback)];
         // Consult the OS routing table without establishing any network connection.
         _ = GetBestInterface(0x01010101, out var best);
         List<(int Score, Adapter Entry)> addresses = [];

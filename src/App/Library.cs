@@ -39,7 +39,7 @@ internal sealed record Library
             for (int p = 31001; p < 49000; p++)
             {
                 if (reserved.Contains(p)) continue;
-                using var probe = new TcpListener(Lan ? IPAddress.Any : IPAddress.Loopback, p);
+                using var probe = new TcpListener(Lan && !Adapter.TestLoopback ? IPAddress.Any : IPAddress.Loopback, p);
                 try { probe.Start(); port = p; break; } catch (SocketException) { }
             }
         }

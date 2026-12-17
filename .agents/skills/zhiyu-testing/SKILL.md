@@ -17,7 +17,9 @@ description: 为知屿选择适合改动范围的回归测试，复现桌面、�
 | Markdown 编辑器 | `./scripts/test.ps1 -Scope Editor` 运行基本交互、混合语法往返和长文定位三组检查，包含选区、行号、媒体加载与外部重载 |
 | 桥接、网络、站点及完整联调 | `./scripts/test.ps1 -Scope Desktop` 启动隔离的 WinForms、WebView2、Edge 与本机模拟服务，打印截图目录 |
 
-默认 `./scripts/test.ps1` 运行除 Desktop 外的各组。桌面检查需要可交互的 Windows 桌面，会暂时监听测试站点的私网端口。使用 `artifacts/runs/<32位ID>/profile` 隔离配置，`--smoke` 要求目标尚不存在，`--preview` 仅打开本轮测试配置。截图和失败日志查看终端打印的诊断目录。
+默认 `./scripts/test.ps1` 运行除 Desktop 外的各组。桌面检查需要可交互的 Windows 桌面。`--smoke` 与 `--preview` 在 127.0.0.1 和 127.0.0.2 分别验证本机和访客权限。只在可信网络上验证真实网卡时使用 `./scripts/test.ps1 -Scope Desktop -RealLan`，该模式会临时对私网开放测试站点。
+
+`artifacts/runs/<32位ID>/profile` 是本轮隔离配置，`--smoke` 要求目标尚不存在，`--preview` 仅打开本轮测试配置。截图和失败日志查看终端打印的诊断目录。
 
 临时工程放在 `artifacts/scratch/` 的独立子目录，用完清理自己的文件。`npm run clean` 仅预览，`-- --apply` 清理已过期的受管诊断。中断或归属不明的目录保留，避免误删正在运行的资料。
 

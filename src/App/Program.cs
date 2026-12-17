@@ -13,8 +13,9 @@ internal static class Program
     private static int Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
-        if (args is ["--smoke", var directory]) return Smoke.Run(directory).GetAwaiter().GetResult();
-        if (args is ["--preview", var rootDir]) {
+        Adapter.TestLoopback = args is ["--smoke" or "--preview", _];
+        if (args is ["--smoke" or "--smoke-lan", var directory]) return Smoke.Run(directory).GetAwaiter().GetResult();
+        if (args is ["--preview" or "--preview-lan", var rootDir]) {
             Application.Run(new Dashboard(new Store(rootDir)));
             return 0;
         }
