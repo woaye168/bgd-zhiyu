@@ -8,7 +8,8 @@ export default defineConfig({
   build: {
     outDir: '../dist', emptyOutDir: true,
     rollupOptions: { input: {
-      manager: resolve('web/manager/index.html'), site: resolve('web/site/index.html')
+      manager: resolve('web/manager/index.html'), site: resolve('web/site/index.html'),
+      editor: resolve('web/editor/index.html')
     } }
   }
 })

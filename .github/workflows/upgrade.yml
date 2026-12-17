@@ -4,7 +4,7 @@ on:
     inputs:
       fixture:
         type: boolean
-        description: Verify local installer changes over v0.3.0 before publication
+        description: Verify local installer changes over v0.3.2 before publication
         default: false
 permissions:
   contents: read
@@ -25,18 +25,18 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: 10.0.x
-      - name: Install previously released v0.3.0 on a clean runner
+      - name: Install previously released v0.3.2 on a clean runner
         shell: pwsh
         run: |
-          $name = 'BGD-Zhiyu-v0.3.0-win-x64-Setup.exe'
-          Invoke-WebRequest "https://github.com/woaye168/bgd-zhiyu/releases/download/v0.3.0/$name" -OutFile $name
-          if ((Get-FileHash $name).Hash -ne '8b71340273f032a3b4582e58741c2f3c1f5b1330c0940ca871e2f768cfd7fb2a') { throw 'Old installer checksum failed' }
+          $name = 'BGD-Zhiyu-v0.3.2-win-x64-Setup.exe'
+          Invoke-WebRequest "https://github.com/woaye168/bgd-zhiyu/releases/download/v0.3.2/$name" -OutFile $name
+          if ((Get-FileHash $name).Hash -ne 'e4bce1a860fe3a2e0203e8a32bd90106978a41316c0a3035aac6bc6eb5d46d89') { throw 'Old installer checksum failed' }
           $desktop = [bool]::Parse($env:DESKTOP_SHORTCUT)
           $task = if ($desktop) { '/TASKS=desktopicon' } else { '/TASKS=!desktopicon' }
           $process = Start-Process "./$name" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART $task" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw 'Installation failed' }
-          if (!(Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Programs')) 'BGD · 知屿.lnk'))) { throw 'Legacy Start menu shortcut missing' }
-          if ((Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'BGD · 知屿.lnk')) -ne $desktop) { throw 'Legacy desktop selection incorrect' }
+          if (!(Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Programs')) '知屿.lnk'))) { throw 'Legacy Start menu shortcut missing' }
+          if ((Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) '知屿.lnk')) -ne $desktop) { throw 'Legacy desktop selection incorrect' }
           $runtime = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
           if (!(Test-Path "$runtime\*\msedgewebview2.exe")) {
             Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile webview.exe
@@ -51,7 +51,7 @@ jobs:
         run: |
           $app = "$env:LOCALAPPDATA\Programs\BGD-Zhiyu"
           npm ci --no-audit --no-fund
-          ./scripts/package.ps1 -Version 0.3.1
+          ./scripts/package.ps1 -Version 0.4.0
       - name: Run the installed client's updater and verify automatic restart
         shell: pwsh
         run: |
@@ -61,8 +61,8 @@ jobs:
           Set-Content -LiteralPath $libs -Value '[{"id":"6a369b0bf910442499062be2ed80bbfa","name":"迁移测试","port":31333,"ai":false}]'
           $hash = (Get-FileHash $libs).Hash
           if ('${{ inputs.fixture }}' -eq 'true') {
-            $expected = [version]'0.3.1'
-            Start-Process './artifacts/BGD-Zhiyu-v0.3.1-win-x64-Setup.exe' -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /UPGRADE=1'
+            $expected = [version]'0.4.0'
+            Start-Process './artifacts/BGD-Zhiyu-v0.4.0-win-x64-Setup.exe' -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /UPGRADE=1'
           } else {
             dotnet build tests/Upgrade -c Release -o $app
             if ($LASTEXITCODE) { throw 'Upgrade harness build failed' }

@@ -11,11 +11,12 @@ const props = defineProps({ library:Object, page:Object, dark:Boolean })
 const key = 'zhiyu:chat:' + props.library.id
 const sessions = ref(load(key, []).filter(s => s.length))
 const index = ref(0), open = ref(false), busy = ref(false), size = ref(''), popup = ref('')
-const model = ref(load(key + ':model',''))
+const allowModel = computed(() => props.library.local !== false && !!props.library.models?.length)
+const model = ref(allowModel.value ? load(key + ':model','') : '')
 watch(() => props.library.models, (models, previous) => {
   if ((previous && models[0] !== previous[0]) || !models.includes(model.value)) model.value = models[0] || ''
 }, { immediate:true })
-watch(model, value => save(key + ':model', value))
+watch(model, value => { if (allowModel.value) save(key + ':model', value) })
 const draft = ref(''), warning = ref(''), elapsed = ref(0), confirm = ref(null)
 const feed = ref(null), input = ref(null), thread = ref(null), following = ref(true)
 const empty = []
@@ -118,9 +119,9 @@ async function send(retry, docId = props.page?.id || '') {
   }
   const history = messages.value
   history.push({ role:'user', content, docId })
-  const body = { docId, model:model.value,
+  const body = { docId, model:allowModel.value ? model.value : undefined,
     messages:history.filter(m => m.content?.trim()).map(({role,content}) => ({ role, content })) }
-  history.push({ role:'assistant', content:'', sources:[], tools:[], stage:'正在连接', model:model.value })
+  history.push({ role:'assistant', content:'', sources:[], tools:[], stage:'正在连接', model:body.model })
   const answer = history.at(-1)
   if (!retry) draft.value = ''
   popup.value = ''
@@ -170,8 +171,9 @@ async function send(retry, docId = props.page?.id || '') {
   <section v-else class="chat" :class="size" aria-label="星澜问答">
     <div class="toolbar">
       <div class="menu models">
-        <button title="选择模型" :aria-expanded="popup==='models'" :disabled="busy" @click="toggle('models')"><Astra/><span><strong>星澜</strong><b :title="model">{{model}}</b></span><ChevronDown :size="14"/></button>
-        <div v-if="popup==='models'" class="popover">
+        <button v-if="allowModel" title="选择模型" :aria-expanded="popup==='models'" :disabled="busy" @click="toggle('models')"><Astra/><span><strong>星澜</strong><b :title="model">{{model}}</b></span><ChevronDown :size="14"/></button>
+        <div v-else class="fixed-model"><Astra/><span><strong>星澜</strong><b>默认模型</b></span></div>
+        <div v-if="allowModel && popup==='models'" class="popover">
           <button v-for="entry in library.models" :key="entry" :class="{selected:model===entry}" @click="model=entry;popup=''">{{entry}}<Check v-if="model===entry" :size="15"/></button>
         </div>
       </div>

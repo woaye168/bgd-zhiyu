@@ -44,7 +44,8 @@ public sealed partial class AiService
             totalMs = _clock.Elapsed.TotalMilliseconds, firstTextMs = _firstText, requests = Requests, tools = Tools,
             embeddingMs = _embedding, rerankMs = _rerank,
             inputTokens = Requests == _completed ? _input : null, outputTokens = Requests == _completed ? _output : null,
-            cachedTokens = Requests == _completed ? _cached : null
+            cachedTokens = Requests == _completed ? _cached : null,
+            cacheHitRate = Requests == _completed && _input > 0 && _cached.HasValue ? (double?)_cached / _input : null
         };
     }
 
@@ -99,10 +100,11 @@ public sealed partial class AiService
     {
         var payload = new Dictionary<string, object>
         {
-            ["model"] = model, ["input"] = input, ["stream"] = true, ["store"] = false,
+            ["model"] = model, ["stream"] = true, ["store"] = false,
             ["tool_choice"] = "auto", ["tools"] = probe ? ToolDefinitions[..1] : ToolDefinitions
         };
         if (shortQuestion && model == "k3.1-pro") payload["reasoning"] = new { effort = "low" };
+        payload["input"] = input;
         using var message = new HttpRequestMessage(HttpMethod.Post, endpoint)
         {
             Content = JsonContent.Create(payload, options: ContextJson)

@@ -8,7 +8,11 @@ export function decode(value) {
 
 export async function request(url, signal) {
   const response = await fetch(url, { signal, cache: 'no-store' })
-  if (!response.ok) throw new Error((await response.text()).slice(0, 200) || `读取失败 (${response.status})`)
+  if (!response.ok) {
+    const error = new Error((await response.text()).slice(0, 200) || `读取失败 (${response.status})`)
+    error.status = response.status
+    throw error
+  }
   return response
 }
 

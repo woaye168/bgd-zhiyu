@@ -14,7 +14,7 @@ builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
 await using var app = builder.Build();
 var requests = new List<(JsonElement Body, string Key)>();
 var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-var models = new[] { "normal", "ignored", "unknown", "rejected", "malformed", "cancel", "truncated", "failed", "incomplete", "noUsage", "completed", "k3.1-pro" };
+var models = new[] { "normal", "ignored", "unknown", "rejected", "malformed", "cancel", "truncated", "failed", "incomplete", "noUsage", "completed", "k3.1-pro", "formats" };
 static void Check(bool ok, string title)
 {
     if (!ok) throw new InvalidOperationException(title);
@@ -71,7 +71,24 @@ app.MapPost("/{version}/responses", async (HttpContext context) =>
     await Send(new { type = "response.reasoning_text.delta", delta = "private-reasoning" });
     if (model == "malformed") { await response.WriteAsync("data: {invalid}\n\n"); return; }
     if (model is "failed" or "incomplete") { await Send(new { type = "response." + model }); return; }
-    if (model == "k3.1-pro")
+    if (model == "formats")
+    {
+        if (round % 2 == 0) await Calls(
+            ("get_outline", new { id = "xlsx" }),
+            ("read_csv", new { id = "xlsx", sheet = "药剂", startRow = 4, endRow = 99, limit = 1 }),
+            ("read_csv", new { id = "xlsx", sheetIndex = 1, offset = 41, endRow = 42 }),
+            ("search_csv", new { id = "xlsx", sheetIndex = 1, query = "海风", startRow = 10, endRow = 95 }),
+            ("get_section", new { id = "docx", anchor = "h-2" }),
+            ("get_doc", new { id = "txt", startRow = 3, endRow = 3 }),
+            ("read_csv", new { id = "xlsx", sheet = "未授权" }),
+            ("get_outline", new { id = "txt" }),
+            ("search_docs", new { query = "ELIXIR_981", mode = "hybrid" }),
+            ("search_docs", new { query = "TXT_711", mode = "keyword" }),
+            ("read_csv", new { id = "xlsx", sheetIndex = 2, startRow = 9, endRow = 4 }),
+            ("list_sources", new { }));
+        else await Text($"第 {round} 轮已查询");
+    }
+    else if (model == "k3.1-pro")
     {
         if (round == 0) await Text("unverified-answer");
         else if (round is 1 or 3) await Calls(("read_csv", new { id = "b", limit = 2 }));
@@ -101,9 +118,17 @@ app.MapPost("/{version}/responses", async (HttpContext context) =>
         await Send(new { type = "response.output_text.done", output_index = 0, content_index = 0, text = "技能消耗 12 点。[1]" });
         output.Add(new { type = "message", content = new[] { new { type = "output_text", text = "技能消耗 12 点。[1]" } } });
     }
+    object? usage = (model, round) switch
+    {
+        ("formats", 0) => new { input_tokens = 120, output_tokens = 32, input_tokens_details = new { cached_tokens = 0 } },
+        ("formats", 1) => new { input_tokens = 280, output_tokens = 12, input_tokens_details = new { cached_tokens = 200 } },
+        ("formats", 2) => new { input_tokens = 60, output_tokens = 5 },
+        ("noUsage", 2) => null,
+        _ => new { input_tokens = 51, output_tokens = 13, input_tokens_details = new { cached_tokens = 7 } }
+    };
     if (model != "truncated") await Send(new { type = "response.completed", response = new {
         id = "unused", status = "completed", output,
-        usage = model == "noUsage" && round == 2 ? null : new { input_tokens = 51, output_tokens = 13, input_tokens_details = new { cached_tokens = 7 } }
+        usage
     } });
     await response.WriteAsync("data: [DONE]\n\n");
 });
@@ -144,7 +169,7 @@ try
             !r.Body.TryGetProperty("parallel_tool_calls", out _) && !r.Body.TryGetProperty("previous_response_id", out _)),
         "stateless Responses API with seven flat tools");
     var initial = requests[0].Body.GetProperty("input");
-    Check(initial.GetArrayLength() == 4 && initial[0].GetProperty("content").GetString()!.Contains("\"id\":\"a\"") &&
+    Check(initial.GetArrayLength() == 4 && initial[3].GetProperty("content").GetString()!.StartsWith("当前文档：{\"id\":\"a\"") &&
         initial[0].GetProperty("content").GetString()!.Contains("星澜 Astra") && initial[0].GetProperty("content").GetString()!.Contains("道具") &&
         !initial[0].GetProperty("content").GetString()!.Contains("12 点"), "conversation and current page metadata without preloaded answers");
     var input = requests[3].Body.GetProperty("input").EnumerateArray().Where(m => m.TryGetProperty("type", out _)).ToArray();
@@ -198,7 +223,7 @@ try
         "k3.1-pro short first tool selection only uses low effort");
     await Chat("k3.1-pro");
     Check(requests.TakeLast(2).All(r => !r.Body.TryGetProperty("reasoning", out _)), "follow-ups use normal reasoning");
-    foreach (var model in models.Except(["normal", "cancel", "noUsage", "completed", "k3.1-pro"]))
+    foreach (var model in models.Except(["normal", "cancel", "noUsage", "completed", "k3.1-pro", "formats"]))
     {
         int before = requests.Count;
         var failure = await Chat(model);
@@ -221,6 +246,63 @@ try
     await pending.WaitAsync(timeout.Token);
     Console.WriteLine("PASS cancellation");
 
+    AiDoc[] mixed = [
+        new("txt", "日志", "# 原样文本\r\n\r\n# TXT_711 原文\r\n末行", "log.TXT"),
+        new("xlsx", "配方", "", "recipe.XLSX", Sheets: [
+            new Sheet("武器", [new SheetRow(1, ["武器名"]), new SheetRow(42, ["另一张表"])]),
+            new Sheet("药剂", [new SheetRow(2, ["编号", "名称"]), new SheetRow(7, ["2", "海风一号"]),
+                new SheetRow(42, ["ELIXIR_981", "海风二号"]), new SheetRow(100, ["3", "海风三号"])])]),
+        new("docx", "说明", "# 道具说明\n## 限制\nDOCX_993 仅可使用一次", "info.docx")
+    ];
+    async Task<JsonElement[]> AskFormats(string page, AiDoc[] documents)
+    {
+        adopted.Update(documents, false);
+        while (adopted.Status == "正在分块") await Task.Delay(10, timeout.Token);
+        using var output = new MemoryStream();
+        var data = JsonSerializer.SerializeToElement(new { model = "formats", docId = page,
+            messages = new[] { new { role = "user", content = "列出配方" } } });
+        await adopted.ChatAsync(data, output, timeout.Token);
+        return Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+    }
+    var first = await AskFormats("xlsx", mixed);
+    var formatOutput = requests[^1].Body.GetProperty("input").EnumerateArray().Where(x => x.TryGetProperty("output", out _))
+        .Select(x => JsonSerializer.Deserialize<JsonElement>(x.GetProperty("output").GetString()!)).ToArray();
+    var formatSources = first[^2].GetProperty("sources");
+    string Target(JsonElement item) => formatSources[item.GetProperty("number").GetInt32() - 1].GetProperty("anchor").GetString()!;
+    Check(formatOutput[0].GetProperty("sheets")[1].GetProperty("name").GetString() == "药剂" &&
+        formatOutput[0].GetProperty("sheets")[1].GetProperty("firstRow").GetInt32() == 2 &&
+        formatOutput[0].GetProperty("sheets")[1].GetProperty("lastRow").GetInt32() == 100, "enumerate visible workbook sheets with original ranges");
+    Check(formatOutput[1].GetProperty("nextOffset").GetInt32() == 41 && Target(formatOutput[1].GetProperty("rows")[0]) == "x-1-7" &&
+        Target(formatOutput[2].GetProperty("rows")[0]) == "x-1-42" && formatOutput[2].GetProperty("rows").GetArrayLength() == 1 &&
+        formatOutput[3].GetProperty("sameResultAs").GetString() == "call_0_2", "name/index, sparse-row pages and original-row range filters");
+    Check(Target(formatOutput[4]) == "h-2" && formatOutput[4].GetProperty("text").GetString()!.Contains("DOCX_993") &&
+        Target(formatOutput[5].GetProperty("lines")[0]) == "t-3" && formatOutput[5].GetProperty("text").GetString() == "# TXT_711 原文",
+        "DOCX markdown headings and TXT plain lines preserve original positions");
+    Check(formatOutput[6].TryGetProperty("error", out _) && formatOutput[7].TryGetProperty("error", out _) && formatOutput[10].TryGetProperty("error", out _),
+        "refuse unavailable sheets, invalid ranges and markdown outline on plain text");
+    Check(Target(formatOutput[8].GetProperty("hits")[0]) == "x-1-42" && Target(formatOutput[9].GetProperty("hits")[0]) == "t-3" &&
+        formatSources.EnumerateArray().Count(x => x.GetProperty("anchor").GetString() == "x-1-42") == 1,
+        "hybrid and keyword tools reference matching rows once");
+    foreach (var (query, anchor) in new[] { ("ELIXIR_981", "x-1-42"), ("TXT_711", "t-3"), ("DOCX_993", "h-2") })
+    {
+        var found = JsonSerializer.SerializeToElement(await adopted.SearchAsync(query, timeout.Token));
+        Check(found[0].GetProperty("anchor").GetString() == anchor, "search location " + anchor);
+    }
+    var totals = first[^1].GetProperty("metrics");
+    Check(totals.GetProperty("cacheHitRate").GetDouble() == 0.5 && totals.GetProperty("inputTokens").GetInt32() == 400 &&
+        totals.GetProperty("cachedTokens").GetInt32() == 200 && totals.GetProperty("requests").GetInt32() == 2,
+        "weighted prefix-cache hit rate includes uncached initial request");
+    string originalPrefix = requests[^2].Body.GetRawText().Split("当前文档：")[0];
+    var second = await AskFormats("txt", mixed.Reverse().ToArray());
+    Check(requests[^2].Body.GetRawText().Split("当前文档：")[0] == originalPrefix && originalPrefix.Contains("本库目录") && originalPrefix.Contains("search_csv"),
+        "stable tool and catalog prefix across page and document ordering changes");
+    var unknown = second[^1].GetProperty("metrics");
+    Check(unknown.GetProperty("inputTokens").GetInt32() == 111 && unknown.GetProperty("cachedTokens").ValueKind == JsonValueKind.Null &&
+        unknown.GetProperty("cacheHitRate").ValueKind == JsonValueKind.Null, "missing cache accounting preserves total input count");
+    var third = await AskFormats("txt", mixed);
+    Check(third.Single(e => e.TryGetProperty("text", out _)).GetProperty("text").GetString() == "第 5 轮已查询", "repeat question still obtains a fresh answer");
+
     // Optional offline test against a local ONNX pair. Uses synthetic documents only.
     if (args is ["--models", var directory])
     {
@@ -235,7 +317,7 @@ try
         // Four or fewer passages bypass the query embedding and go straight to reranking.
         vectors.Update([new("skill", "技能", "# 火炮\n发射一枚炮弹需要12点魔力。"), new("shop", "商店", "# 杂货铺\n购买蔬菜需要5金币。"),
             new("travel", "旅行", "# 路线\n南门通往港口。"), new("zones", "城镇", "# 区域\n港口有三个码头。"),
-            new("fishing", "钓鱼", "# 垂钓\n鱼竿可以在东门领取。")], false);
+            new("fishing", "钓鱼", "# 垂钓\n鱼竿可以在东门领取。"), .. mixed], false);
         while (vectors.Status == "正在分块" || vectors.Status.StartsWith("向量索引 ")) await Task.Delay(50, ready.Token);
         Check(vectors.Status.StartsWith("语义索引就绪") && !vectors.Status.Contains("未重排"), "local BGE models indexed");
         using var next = new AiService(config, cache);
@@ -250,6 +332,9 @@ try
         var timed = JsonSerializer.Deserialize<JsonElement>(last).GetProperty("metrics");
         Check(timed.GetProperty("embeddingMs").GetDouble() > 0 && timed.GetProperty("rerankMs").GetDouble() > 0,
             "real embedding and reranking measurements reach the final metrics event");
+        var bookHits = JsonSerializer.SerializeToElement(await next.SearchAsync("药剂 ELIXIR_981 的名称是什么？", ready.Token));
+        Check(bookHits[0].GetProperty("anchor").GetString() == "x-1-42" && bookHits[0].GetProperty("id").GetString() == "xlsx",
+            "local hybrid retrieval and ranking preserve exact workbook sheet and row");
     }
 }
 finally

@@ -19,11 +19,17 @@ function duration(ms) {
 }
 const details = computed(() => {
   const m = props.item.metrics || {}
-  return [ ['总耗时',m.totalMs,true], ['首次输出',m.firstTextMs,true], ['模型请求',m.requests],
+  const values = [ ['总耗时',m.totalMs,true], ['首次输出',m.firstTextMs,true], ['模型请求',m.requests],
     ['工具调用',m.tools], ['向量化',m.embeddingMs,true], ['重排序',m.rerankMs,true],
     ['输入 Token',m.inputTokens], ['输出 Token',m.outputTokens], ['缓存命中 Token',m.cachedTokens] ]
     .filter(([,value]) => Number.isFinite(value))
     .map(([name,value,time]) => [name,time ? duration(value) : value.toLocaleString('zh-CN')])
+  // Counters are summed across all model calls for this answer, including tool rounds.
+  if (Number.isFinite(m.inputTokens) && Number.isFinite(m.cachedTokens) && m.cachedTokens >= 0 && m.cachedTokens <= m.inputTokens) {
+    values.push(['缓存未命中 Token',(m.inputTokens-m.cachedTokens).toLocaleString('zh-CN')])
+    if (m.inputTokens>0) values.push(['缓存命中率',(m.cachedTokens/m.inputTokens).toLocaleString('zh-CN',{style:'percent',maximumFractionDigits:2})])
+  }
+  return values
 })
 const feedback = ref('')
 let timeout

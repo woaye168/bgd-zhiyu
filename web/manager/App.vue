@@ -2,12 +2,13 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Archive, BookOpen, Check, CircleAlert, Copy, DatabaseBackup, ExternalLink, FileText,
-  Folder, FolderOpen, HardDrive, Library, Logs, Monitor, Network, Pencil, Play, Plus,
+  Folder, FolderOpen, HardDrive, Library, Logs, Monitor, Network, Pencil, Play, Plus, Settings, ListTree,
   ChevronDown, ChevronRight, Github, RefreshCw, RotateCw, Scale, Settings2, Sparkles, Square, Trash2, Waves, X
 } from 'lucide-vue-next'
 import LibraryEditor from './LibraryEditor.vue'
 import AiSettings from './AiSettings.vue'
 import ToolMenu from './ToolMenu.vue'
+import FileBrowser from './FileBrowser.vue'
 import { request } from './bridge.js'
 
 const settings = [
@@ -19,11 +20,13 @@ const settings = [
 const state = ref({ libraries: [], version: '' })
 const selected = ref('')
 const current = computed(() => state.value.libraries.find(lib => lib.id === selected.value))
+const fileSourceId = ref('')
+const fileSource = computed(() => current.value?.sources.find(s => s.id===fileSourceId.value))
 const isSettings = ref(false)
 const aiEditor = ref(false)
 const aiPage = ref(null)
 const switches = [
-  ['ai', 'AI 问答', '在本机地址提供问答和语义检索'],
+  ['ai', 'AI 问答', '为当前知识库启用星澜和语义检索'],
   ['lan', '局域网访问', '允许同一网络内的设备读取本站文档，仅在可信网络开启'],
   ['autoRefresh', '自动刷新', '定期检查文档变化，自动更新索引']
 ]
@@ -80,6 +83,7 @@ function navigate(target, libraryId) {
     if (target === 'new') editor.value = {}
     else if (target === 'upgrade') update('installUpdate')
     else {
+      fileSourceId.value = ''
       isSettings.value = target === 'settings'
       if (libraryId) selected.value = libraryId
     }
@@ -99,7 +103,7 @@ function toggle(field, event) {
   const value = field === 'preferredAdapter' ? input.value : input.checked
   // Reflect the last committed value while awaiting the host, including a rejected change.
   if (field === 'preferredAdapter') input.value = current.value.preferredAdapter || ''
-  else input.checked = !!current.value[field]
+  else input.checked = current.value[field] ?? field==='lanAi'
   run('toggle', {id:current.value.id, field, value})
 }
 
@@ -139,6 +143,7 @@ onUnmounted(() => { clearInterval(poll); clearTimeout(toastTimer); clearTimeout(
 
 async function saved(data, savedId) {
   editor.value = null
+  fileSourceId.value = ''
   isSettings.value = false
   await refresh(savedId)
   notify(data.id ? '已保存更改' : '已创建知识库')
@@ -200,12 +205,13 @@ function confirmed() {
     </div>
   </aside>
 
-  <main :key="aiEditor ? 'ai' : isSettings ? 'settings' : selected">
-    <div class="page" :class="{preferences:isSettings}">
+  <main :key="aiEditor ? 'ai' : isSettings ? 'settings' : fileSource ? 'files-'+fileSource.id : selected">
+    <div class="page" :class="{preferences:isSettings, 'files-page':fileSource}">
       <div v-if="loadingError" role="alert" class="row error connection">
         <CircleAlert /><span class="grow">{{ loadingError }}</span><button @click="refresh()">重试</button>
       </div>
       <AiSettings v-if="aiEditor" ref="aiPage" :libraries="state.libraries" @saved="aiSaved" @cancel="navigate('settings')" />
+      <FileBrowser v-else-if="fileSource" :library="current" :source="fileSource" @back="fileSourceId=''" @notify="notify" @started="refresh()" />
       <template v-else-if="isSettings">
         <h1>应用设置</h1>
         <section>
@@ -263,9 +269,14 @@ function confirmed() {
           <button v-if="current.running" :disabled="!!busy" @click="service('rebuild')"><RefreshCw :class="{ spin: busy === 'rebuild' }" />重建索引</button>
         </div>
         <section class="box toggle-group" aria-label="站点开关">
-          <label v-for="[field,label,hint] in switches" :key="field" :title="hint">
-            {{label}}<input type="checkbox" role="switch" :checked="current[field]" :disabled="!!busy" @change="toggle(field,$event)" />
-          </label>
+          <div v-for="[field,label,hint] in switches" :key="field" class="row switch-item">
+            <ToolMenu v-if="field==='lan'" label="局域网设置" :icon="Settings" class="lan-settings">
+              <label class="lan-ai">允许局域网使用星澜<input type="checkbox" role="switch" :checked="current.lanAi ?? true" :disabled="!!busy" @change="toggle('lanAi',$event)" /></label>
+            </ToolMenu>
+            <label :title="hint">
+              {{label}}<input type="checkbox" role="switch" :aria-label="label" :checked="current[field]" :disabled="!!busy" @change="toggle(field,$event)" />
+            </label>
+          </div>
         </section>
         <div v-if="current.ai && current.aiSummary" class="row ai-overview" :title="current.aiStatus">
           <Sparkles/>
@@ -307,10 +318,14 @@ function confirmed() {
           <h2>文档源 <span class="count">{{ current.sources.length }}</span></h2>
           <div class="box">
             <div v-for="source in current.sources" :key="source.id" class="source row" :class="{ muted: !source.enabled }">
-              <component :is="/\.(md|csv)$/i.test(source.path) ? FileText : Folder" />
+              <component :is="/\.(md|csv|txt|xlsx|docx)$/i.test(source.path) ? FileText : Folder" />
               <div class="grow"><div class="truncate" :title="source.name">{{ source.name }}</div>
                 <div class="hint truncate" :title="source.path">{{ source.path }}</div></div>
               <small v-if="!source.enabled">已禁用</small>
+              <div class="row icons">
+                <button class="icon" :title="source.enabled ? '文件列表' : '请先启用文档源'" aria-label="文件列表" :disabled="!!busy || !source.enabled" @click="fileSourceId=source.id"><ListTree/></button>
+                <button class="icon" :title="source.enabled ? '打开文件夹' : '请先启用文档源'" aria-label="打开文件夹" :disabled="!!busy || !source.enabled" @click="run('fileAction',{id:current.id,sourceId:source.id,path:'',verb:'folder'})"><FolderOpen/></button>
+              </div>
             </div>
             <div v-if="!current.sources.length" class="hint inset row spread">尚未绑定文档源。
               <button :disabled="!!busy" @click="editor = { library: current }"><FolderOpen />添加文档源</button>
@@ -361,6 +376,7 @@ function confirmed() {
 .address-heading small { display:block; margin:5px }
 .address-heading select { display:block; width:260px; margin:8px 0; font:inherit; font-weight:400; color:#41424b; border:1px solid #dcdde3; border-radius:6px; padding:6px; background:white }
 .preferences { padding-block:26px 20px }
+.files-page { width:min(1040px,92%); padding-block:26px }
 .preferences section { margin-top:19px }
 .preferences h2 { margin-bottom:8px }
 .setting { width:100%; justify-content:flex-start; padding:11px 15px; text-align:left; font-size:14px; font-weight:500; box-shadow:none; border-color:var(--line); border-radius:10px }

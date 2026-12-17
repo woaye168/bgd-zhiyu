@@ -39,7 +39,7 @@ aside strong { display:block; margin-bottom:12px; color:var(--ink) }
 aside a { display:block; line-height:1.6; padding-block:6px; overflow-wrap:anywhere }
 aside .active { color:var(--accent); font-weight:600 }
 main { padding:40px clamp(28px,4vw,76px) 120px; max-width:100%; min-width:0; overflow-wrap:anywhere }
-main:has(.welcome,.csv) { grid-column:2/-1; max-width:1160px }
+main:has(.welcome,.csv,.workbook,.txt) { grid-column:2/-1; max-width:1160px }
 .crumbs { color:var(--muted); font-size:13px; gap:6px; flex-wrap:wrap; margin-bottom:28px }
 .welcome { max-width:780px; margin:50px auto }
 .welcome>p { color:var(--muted) }

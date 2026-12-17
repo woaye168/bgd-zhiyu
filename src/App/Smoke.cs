@@ -33,7 +33,7 @@ internal static class Smoke
             store.Commit([a,b]);
             var saved = new Store(directory).Items;
             Check(saved.Count == 2 && saved[1].Port == b.Port && a.Port != b.Port,"配置或端口错误");
-            Check(saved[0].Ai && !saved[1].Ai, "新库默认启用 AI，已关闭的库应保留原值");
+            Check(saved[0].Ai && !saved[1].Ai && saved[0].LanAi && JsonSerializer.Deserialize<Library>("{}")!.LanAi, "新旧库应默认允许局域网 AI 并保留原有总开关");
             await using var second = new Site(saved[1],store);
             await second.StartAsync();
             using var http = new HttpClient(new HttpClientHandler { UseProxy=false });
@@ -57,8 +57,15 @@ internal static class Smoke
                 var lanLinks = first.Urls.Skip(1).ToArray();
                 foreach (var link in lanLinks) {
                     var lan = JsonSerializer.Deserialize<JsonElement>(await http.GetStringAsync(link+"api/library"));
-                    Check(!lan.GetProperty("semantic").GetBoolean() && !lan.GetProperty("ai").GetBoolean(), "局域网权限错误");
+                    Check(lan.GetProperty("semantic").GetBoolean() && !lan.GetProperty("ai").GetBoolean() &&
+                        lan.GetProperty("models").GetArrayLength()==0 && !lan.GetProperty("local").GetBoolean(), "局域网权限错误");
                 }
+                await first.ApplyAsync(a with { Lan=true,LanAi=false,AutoRefresh=false });
+                foreach (var link in lanLinks) {
+                    Check((await http.GetAsync(link+"api/semantic?q=test")).StatusCode==HttpStatusCode.NotFound,"未禁用局域网语义搜索");
+                    Check((await http.GetAsync(link+"api/library")).IsSuccessStatusCode,"切换权限影响了阅读");
+                }
+                Check((await http.GetAsync(url+"api/semantic?q=test")).IsSuccessStatusCode,"切换局域网影响本机权限");
                 await first.ApplyAsync(a with { Ai=false, AutoRefresh=false });
                 Check(first.Urls.Length==1 && first.Catalog.Revision==snapshot && !first.Catalog.AutoRefresh,"关闭局域网或 AI 后快照被替换");
                 Check((await http.GetAsync(url+"api/semantic?q=test")).StatusCode==HttpStatusCode.NotFound,"AI 服务未停止");

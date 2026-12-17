@@ -24,7 +24,7 @@ try {
     const data = window.mock = {
       config:{baseUrl:'https://example.org/v1',hasKey:false,models:[],defaultModel:'',embeddingDir:'',rerankerDir:''},
       list:{version:'1.0.0',libraries:['设计资料','游戏配置'].map((name,i) => ({
-        id:String(i+1), name, sources:[], running:true, ai:false, lan:false, port:31001+i,
+        id:String(i+1), name, sources:i===0?[]:[{id:'a',name:'开发',path:'D:/docs',enabled:true},{id:'b',name:'配置',path:'D:/table.xlsx',enabled:true}], running:i===0, ai:false, lan:false, port:31001+i,
         autoRefresh:true, aiSummary:'星澜已就绪',aiStatus:'索引状态详情',preferredAdapter:'', urls:[`http://127.0.0.1:${31001+i}/`],
         adapters:[{id:'a',name:'以太网',address:'10.0.0.1'},{id:'b',name:'Wi-Fi',address:'10.0.0.2'}]
       }))},
@@ -39,6 +39,21 @@ try {
         let result, error
         switch(action) {
           case 'list': result=data.list; break
+          case 'files': {
+            const single = payload.sourceId==='b'
+            const files = single ? ['table.xlsx'] : ['版本.md','世界观/版本说明.TXT','开发.docx','设计.csv','材料.xlsx','图片.png',...(data.extraFiles||[])]
+            const prefix = payload.path ? payload.path+'/' : ''
+            const entries = files.filter(path=>path.startsWith(prefix)).flatMap((path,i)=>{
+              const name = path.split('/').pop()
+              if (payload.query && !name.includes(payload.query)) return []
+              if (!payload.query && path.slice(prefix.length).includes('/')) return [{name:'世界观',path:'世界观',folder:true}]
+              return [{name,path,folder:false,size:1024*(i+1),modified:`2026-12-0${i+1}T08:00:00Z`,plugin:name.endsWith('.md')?'内置编辑器':''}]
+            })
+            result={entries,single}; break
+          }
+          case 'fileAction':
+            if(payload.verb==='read') data.list.libraries.find(lib=>lib.id===payload.id).running=true
+            break
           case 'aiGet': result=data.config; break
           case 'aiModels': result=['first','second']; break
           case 'aiProbe':
@@ -90,6 +105,10 @@ try {
   await page.evaluate(()=>mock.update={state:'latest',message:'已是最新版本'})
   const toggle = name => page.getByRole('switch',{name,exact:true})
   assert.equal(await page.getByRole('switch').count(),3)
+  await click('局域网设置')
+  assert.equal(await toggle('允许局域网使用星澜').isChecked(),true)
+  await toggle('允许局域网使用星澜').uncheck()
+  await page.keyboard.press('Escape')
   await toggle('局域网访问').check()
   await page.getByText('局域网可用').waitFor()
   assert.equal(await page.locator('.toggle-group').evaluate(el=>el.scrollWidth<=el.clientWidth),true)
@@ -108,6 +127,8 @@ try {
   await click('保存更改')
   assert.equal(await toggle('自动刷新').isChecked(),false)
   assert.equal(await toggle('局域网访问').isChecked(),true)
+  await click('局域网设置')
+  assert.equal(await toggle('允许局域网使用星澜').isChecked(),false)
   await click('访问设置')
   assert.equal(await page.getByLabel('首选网卡').inputValue(),'b')
   await page.keyboard.press('Escape')
@@ -205,6 +226,53 @@ try {
   await click('放弃更改')
   await page.getByRole('heading',{name:'游戏配置'}).waitFor()
   assert.equal(await page.evaluate(()=>window.zhiyuDirty),false)
+  await button('启动站点').waitFor()
+  await button('打开文件夹').first().click()
+  await button('文件列表').first().click()
+  const files=page.getByRole('table',{name:'文件列表'})
+  const file = name=>files.getByText(name,{exact:true})
+  await file('版本.md').waitFor()
+  assert.equal(await files.locator('tbody tr').count(),5)
+  assert.equal(await file('图片.png').count(),0)
+  await file('世界观').click({button:'right'})
+  assert.equal(await page.getByRole('menuitem').count(),1)
+  await page.keyboard.press('Escape')
+  await click('大小')
+  assert.match(await files.locator('tbody tr').nth(1).innerText(),/材料.xlsx/)
+  await click('修改时间')
+  await click('修改时间')
+  assert.match(await files.locator('tbody tr').nth(1).innerText(),/版本.md/)
+  await page.getByLabel('筛选文件类型').selectOption('docx')
+  assert.equal(await files.locator('tbody tr').count(),2)
+  await file('开发.docx').dblclick()
+  await page.getByLabel('筛选文件类型').selectOption('')
+  await file('世界观').dblclick()
+  await file('版本说明.TXT').waitFor()
+  await click('开发')
+  const query = page.getByLabel('搜索文件名')
+  await query.fill('版本')
+  await file('版本说明.TXT').waitFor()
+  assert.equal(await files.locator('tbody tr').count(),2)
+  await query.fill('')
+  await file('版本.md').dblclick()
+  await file('版本.md').click({button:'right'})
+  assert.equal(await page.getByRole('menuitem').count(),6)
+  await page.getByRole('menuitem',{name:'用内置编辑器打开'}).click()
+  for (const name of ['打开方式…','复制绝对路径','在资源管理器中定位','使用系统默认程序打开','在站点阅读']) {
+    await click('版本.md 的操作')
+    await page.getByRole('menuitem',{name}).click()
+  }
+  await page.evaluate(()=>mock.extraFiles=['配置新表.csv'])
+  await file('配置新表.csv').waitFor({timeout:6500})
+  await click('返回知识库')
+  await button('打开站点').waitFor()
+  await button('文件列表').last().click()
+  await file('table.xlsx').dblclick()
+  await click('返回知识库')
+  const actions = await page.evaluate(()=>mock.calls.filter(c=>c.action==='fileAction').map(c=>c.payload))
+  assert.deepEqual(actions.map(a=>a.verb),['folder','auto','auto','plugin','choose','copy','reveal','default','read','auto'])
+  assert.deepEqual(actions[0],{id:'2',sourceId:'a',path:'',verb:'folder'})
+  assert.deepEqual(actions.at(-1),{id:'2',sourceId:'b',path:'',verb:'auto'})
   await click('新建知识库')
   await page.getByLabel('知识库名称').fill('新资料')
   await click('创建知识库')
@@ -212,7 +280,9 @@ try {
   assert.equal(await toggle('自动刷新').isChecked(),true)
   assert.equal(await toggle('局域网访问').isChecked(),false)
   assert.equal(await toggle('AI 问答').isChecked(),true)
+  assert.equal(await page.evaluate(()=>mock.list.libraries.at(-1).lanAi),true)
   assert.deepEqual(await page.evaluate(()=>mock.calls.filter(c=>c.action==='toggle').map(c=>c.payload)),[
+    {id:'1',field:'lanAi',value:false},
     {id:'1',field:'lan',value:true}, {id:'1',field:'preferredAdapter',value:'b'},
     {id:'1',field:'autoRefresh',value:false}, {id:'1',field:'ai',value:true}
   ])
@@ -233,5 +303,5 @@ try {
   await page.locator('.toast').getByText('下载失败，请重试').waitFor()
   assert.equal(await button('检查更新').isEnabled(),true)
   assert.deepEqual(errors,[])
-  console.log('Manager checks passed: navigation, layout, adapters, Responses probe, model input, downloads, bulk selection, unsaved changes, updates')
+  console.log('Manager checks passed: LAN AI, five formats, source browsing, file actions, search, refresh, adapters, AI settings, updates')
 } finally { await browser.close() }

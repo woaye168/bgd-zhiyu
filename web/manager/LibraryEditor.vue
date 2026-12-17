@@ -61,7 +61,7 @@ async function save() {
   const data = {
     id: original?.id || '', name: name.value.trim(), port: Number(port.value || 0),
     home: home.value, lan: original?.lan ?? false, autoRefresh: original?.autoRefresh ?? true,
-    ai: original?.ai ?? true, preferredAdapter: original?.preferredAdapter ?? '',
+    ai: original?.ai ?? true, lanAi: original?.lanAi ?? true, preferredAdapter: original?.preferredAdapter ?? '',
     ignore: ignore.value.split('\n').map(line => line.trim()).filter(Boolean),
     sources: sources.value.map(({ id, name, path, enabled }) => ({ id, name: name.trim(), path, enabled }))
   }
@@ -96,7 +96,7 @@ async function save() {
               <button type="button" @click="pick('file')"><FilePlus2 />添加文件</button>
             </div>
           </div>
-          <p class="hint">支持文件夹、单个 Markdown 或 CSV 文件。移除文档源会保留原始文件。</p>
+          <p class="hint">可添加文件夹，或单个 MD、CSV、TXT、XLSX、DOCX 文件。移除后保留原文件。</p>
           <div v-if="sources.length" ref="sourceList" class="box source-list">
             <div v-for="(item, i) in sources" :key="item.key" class="source-editor row">
               <input v-model="item.enabled" type="checkbox" role="switch" :aria-label="`启用 ${item.name}`" title="启用文档源" />

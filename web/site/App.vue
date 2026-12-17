@@ -8,11 +8,15 @@ import NavNode from './NavNode.vue'
 import SearchDialog from './Search.vue'
 import Chat from './Chat.vue'
 import Viewer from './Viewer.vue'
+import Workbook from './Workbook.vue'
+import PlainText from './PlainText.vue'
 
 const library = shallowRef(null)
 const toc = computed(() => library.value ? tree(library.value) : null)
 const id = ref(''), anchor = ref('')
 const page = computed(() => library.value?.docs.find(d => d.id === id.value))
+const format = computed(() => page.value?.path.split('.').pop().toLowerCase())
+const hash = ref(''), plain = ref(null)
 const parents = computed(() => toc.value?.ancestry.get(id.value) || [])
 const current = computed(() => toc.value?.ordered.indexOf(page.value) ?? -1)
 const prev = computed(() => toc.value?.ordered[current.value-1])
@@ -41,7 +45,7 @@ function scroll() {
 async function navigate(refresh = false) {
   if (!library.value) return
   const target = new URLSearchParams(location.search).get('doc') || library.value.home || ''
-  const hash = decode(location.hash.slice(1))
+  hash.value = decode(location.hash.slice(1))
   const same = id.value === target
   menu.value = ''
   if (refresh === true || !same) {
@@ -50,14 +54,16 @@ async function navigate(refresh = false) {
     const { signal } = controller
     id.value = target
     error.value = ''
-    if (!same) { content.value = rows.value = null; max.value = 200 }
+    if (!same) { content.value = rows.value = plain.value = null; max.value = 200 }
     document.title = (page.value ? `${page.value.title} · ` : '') + library.value.name
     if (target && !page.value) { content.value = rows.value = null; error.value = '找不到这篇文档，可能已移除或重命名。'; return }
-    if (page.value) {
+    if (page.value?.error) { error.value = page.value.error; content.value = rows.value = plain.value = null; return }
+    if (page.value && format.value !== 'xlsx') {
       try {
         const text = await (await request('/api/doc?id=' + encodeURIComponent(target), signal)).text()
         if (signal.aborted) return
-        if (/\.csv$/i.test(page.value.path)) rows.value = Papa.parse(text, { skipEmptyLines:true }).data
+        if (format.value === 'csv') rows.value = Papa.parse(text, { skipEmptyLines:true }).data
+        else if (format.value === 'txt') plain.value = text
         else content.value = render(text, page.value, toc.value.paths)
       } catch (e) { if (!signal.aborted) error.value = e.message; return }
     }
@@ -65,9 +71,10 @@ async function navigate(refresh = false) {
   await nextTick()
   if (article.value && (!same || refresh === true)) diagrams(article.value, dark.value)
   if (!same || refresh !== true) {
-    const heading = content.value?.headings.find(h => h.id === hash) || content.value?.headings.find(h => h.slug === hash || h.title === hash)
-    if (heading && hash) document.getElementById(heading.id)?.scrollIntoView()
-    else window.scrollTo(0, 0)
+    const heading = content.value?.headings.find(h => h.id === hash.value) || content.value?.headings.find(h => h.slug === hash.value || h.title === hash.value)
+    if (heading && hash.value) document.getElementById(heading.id)?.scrollIntoView()
+    else if (format.value === 'txt' && /^t-\d+$/.test(hash.value)) document.getElementById(hash.value)?.scrollIntoView({block:'center'})
+    else if (format.value !== 'xlsx' || !same) window.scrollTo(0, 0)
   }
   scroll()
   if (!same || refresh === true) document.querySelector('.row.chosen')?.scrollIntoView({block:'nearest'})
@@ -153,9 +160,11 @@ onUnmounted(() => {
       <template v-else>
         <div class="crumbs"><a href="/">首页</a>
           <template v-for="(item,i) in parents" :key="i"><ChevronRight :size="13"/><a :href="link(first(item).id)">{{item.name}}</a></template>
-          <ChevronRight :size="13"/>{{page.title}}
+          <ChevronRight :size="13"/><span :title="page.path">{{page.title}}</span>
         </div>
         <article v-if="content" ref="article" class="markdown" v-html="content.html"></article>
+        <Workbook v-else-if="format==='xlsx'" :page="page" :hash="hash" :revision="library.revision"/>
+        <PlainText v-else-if="plain!==null" :key="page.id" :page="page" :hash="hash" :text="plain"/>
         <template v-else-if="rows">
           <h1>{{page.title}}</h1>
           <div class="table-wrap csv"><table><tbody>

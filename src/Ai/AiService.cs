@@ -8,9 +8,14 @@ using System.Text.RegularExpressions;
 
 namespace Zhiyu;
 
-public record AiDoc(string Id, string Title, string Text, string Path = "", string SourceId = "", string SourceName = "")
+public record AiDoc(string Id, string Title, string Text, string Path = "", string SourceId = "", string SourceName = "",
+    Sheet[]? Sheets = null)
 {
-    public bool IsCsv => Path.EndsWith(".csv", StringComparison.OrdinalIgnoreCase);
+    public string Format => System.IO.Path.GetExtension(Path).ToLowerInvariant() switch
+    {
+        ".csv" => "csv", ".xlsx" => "xlsx", ".txt" => "txt", ".docx" => "docx", _ => "md"
+    };
+    public bool IsCsv => Format == "csv";
 }
 
 public sealed partial class AiService : IDisposable
@@ -18,6 +23,7 @@ public sealed partial class AiService : IDisposable
     private sealed record Passage(string Id, string Title, string Anchor, string Text)
     {
         public float[]? Vector;
+        public RowMarker[]? Rows { get; init; }
         public string Input => Title + "\n" + Text;
     }
 
@@ -131,7 +137,8 @@ public sealed partial class AiService : IDisposable
             _indexing?.Dispose();
             _indexing = new();
             var ct = _indexing.Token;
-            var snapshot = docs.ToArray();
+            // One stable order for the catalog, list_sources and tied search hits.
+            var snapshot = docs.OrderBy(d => d.Id, StringComparer.Ordinal).ToArray();
             _indexComplete = false;
             _search = null;
             _docs = snapshot;
@@ -151,6 +158,11 @@ public sealed partial class AiService : IDisposable
     private static IEnumerable<Passage> Split(AiDoc doc, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        if (doc.Format is "txt" or "xlsx")
+        {
+            foreach (var passage in SplitRows(doc, ct)) yield return passage;
+            yield break;
+        }
         var sections = doc.IsCsv ? [] : Catalog.SectionsOf(doc.Text);
         for (int i = 0; i <= sections.Length; i++)
         {
@@ -368,7 +380,7 @@ public sealed partial class AiService : IDisposable
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
         var hits = await Task.Run(() => Rank(query, linked.Token), linked.Token);
-        return hits.Select(p => new { id = p.Id, title = p.Title, anchor = p.Anchor, snippet = p.Text }).ToArray();
+        return hits.Select(p => new { id = p.Id, title = p.Title, anchor = Locate(p, query), snippet = p.Text }).ToArray();
     }
 
     public void Dispose()

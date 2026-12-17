@@ -12,15 +12,16 @@ namespace Zhiyu;
 // Each library owns a separate listener, catalog and AI context. No desktop RPC is exposed here.
 internal sealed class Site : IAsyncDisposable
 {
-    private Library library;
+    private volatile Library library;
+    private CancellationTokenSource guests = new();
     private readonly Store store;
     private readonly Dictionary<string,WebApplication> listeners = [];
     private readonly PhysicalFileProvider assets;
     private volatile AiService? ai;
     private readonly object indexLock = new();
     private readonly CancellationTokenSource lifetime = new();
-    private int epoch;
-    private string Revision => $"{Catalog.Revision}-{Volatile.Read(ref epoch)}";
+    private int epoch, guestEpoch;
+    private string Revision(bool local) => $"{Catalog.Revision}-{Volatile.Read(ref epoch)}-{(local ? 0 : Volatile.Read(ref guestEpoch))}";
     public string[] Urls { get; private set; } = [];
     public string NetworkStatus { get; private set; } = "";
     public Catalog Catalog { get; }
@@ -84,8 +85,8 @@ internal sealed class Site : IAsyncDisposable
         lock (indexLock) {
             if (ai == null) return;
             var names = library.Sources.ToDictionary(s => s.Id, s => s.Name);
-            ai.Update(Catalog.Docs.Select(d => new AiDoc(d.Id,d.Title,d.Text,d.Path,d.SourceId,
-                names.GetValueOrDefault(d.SourceId,"首页"))).ToArray(), force);
+            ai.Update(Catalog.Docs.Where(d => string.IsNullOrEmpty(d.Error)).Select(d => new AiDoc(d.Id,d.Title,d.Text,d.Path,d.SourceId,
+                names.GetValueOrDefault(d.SourceId,"首页"),d.Sheets)).ToArray(), force);
         }
     }
 
@@ -93,6 +94,10 @@ internal sealed class Site : IAsyncDisposable
     {
         var old = library;
         library = value;
+        if (old.LanAi != value.LanAi || old.Lan != value.Lan || old.Ai != value.Ai) {
+            Interlocked.Exchange(ref guests, new()).Cancel();
+            Interlocked.Increment(ref guestEpoch);
+        }
         Catalog.AutoRefresh = value.AutoRefresh;
         if (value.Ai != old.Ai || reloadAi) ReloadAi();
         if (value.Lan != old.Lan || value.PreferredAdapter != old.PreferredAdapter)
@@ -117,6 +122,33 @@ internal sealed class Site : IAsyncDisposable
         Index(true);
     }
 
+    public async Task RefreshAsync()
+    {
+        string before = Catalog.Revision;
+        await Catalog.RefreshAsync(false,lifetime.Token);
+        if (Catalog.Revision != before) Index(false);
+    }
+
+    public bool ContainsPath(string full) => library.Sources.Where(s=>s.Enabled).Any(s =>
+        full.Equals(s.Path,StringComparison.OrdinalIgnoreCase) ||
+        full.StartsWith(Path.TrimEndingDirectorySeparator(s.Path)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
+        || full.Equals(library.Home,StringComparison.OrdinalIgnoreCase);
+
+    private IResult SheetPage(string id,int sheet,int? offset,int? limit,int? row)
+    {
+        var doc = Catalog.Docs.FirstOrDefault(d=>d.Id==id);
+        if (doc?.Sheets is not {} sheets || sheet < 0 || sheet >= sheets.Length) return Results.NotFound();
+        var rows = sheets[sheet].Rows;
+        int take = Math.Clamp(limit ?? 150,1,300);
+        int start = Math.Clamp(offset ?? 0,0,rows.Length);
+        if (row.HasValue) {
+            int pos = Array.FindIndex(rows,x=>x.Number==row.Value);
+            if (pos < 0) return Results.NotFound();
+            start = pos / take * take;
+        }
+        return Results.Json(new { offset=start,total=rows.Length,rows=rows.Skip(start).Take(take) });
+    }
+
     public async Task StartAsync()
     {
         await Catalog.RefreshAsync(false, lifetime.Token);
@@ -127,6 +159,7 @@ internal sealed class Site : IAsyncDisposable
 
     private void MapRoutes(WebApplication app, string address, bool local)
     {
+        bool CanAsk() => library.Ai && (local || library.Lan && library.LanAi);
         var root = Path.Combine(AppContext.BaseDirectory, "web");
         app.Use(async (ctx,next) => {
             var req = ctx.Request;
@@ -146,27 +179,37 @@ internal sealed class Site : IAsyncDisposable
         });
         app.MapGet("/", () => Results.File(Path.Combine(root, "site", "index.html"), "text/html; charset=utf-8"));
         app.MapGet("/favicon.ico", () => Results.File(Path.Combine(AppContext.BaseDirectory, "zhiyu.ico"), "image/x-icon"));
-        app.MapGet("/api/revision", () => Results.Json(Revision));
+        app.MapGet("/api/revision", () => Results.Json(Revision(local)));
         app.MapGet("/api/library", (HttpContext ctx) => Results.Json(new {
-            library.Id, library.Name, Revision, home = Catalog.HomeId,
+            library.Id, library.Name, revision = Revision(local), home = Catalog.HomeId,
             sources = library.Sources.Where(s => s.Enabled).Select(s => new {s.Id, s.Name}),
-            docs = Catalog.Docs.Select(d => new { d.Id, d.SourceId, d.Path, d.Title }),
-            ai = local && ai?.Enabled == true, semantic = local && ai != null,
+            docs = Catalog.Docs.Select(d => new { d.Id, d.SourceId, d.Path, d.Title, d.Error,
+                sheets = (d.Sheets ?? []).Select(s => new { s.Name, count = s.Rows.Length }) }),
+            local, ai = CanAsk() && ai?.Enabled == true, semantic = CanAsk() && ai != null,
             models = local ? ai?.Models ?? [] : Array.Empty<string>(), aiStatus = local ? AiStatus : ""
         }));
-        app.MapGet("/api/doc", (string id) => Catalog.Docs.FirstOrDefault(d => d.Id == id) is { } doc
+        app.MapGet("/api/sheet", SheetPage);
+        app.MapGet("/api/doc", (string id) => Catalog.Docs.FirstOrDefault(d => d.Id == id && d.Sheets == null) is { } doc
             ? Results.Text(doc.Text, "text/plain; charset=utf-8") : Results.NotFound());
         app.MapGet("/api/image", (string id, string path) => Catalog.Image(id, path) is { } image
             ? Results.Bytes(image.Data, image.Mime) : Results.NotFound());
         app.MapGet("/api/search", (string q) => Results.Json(Catalog.Search(q)));
-        app.MapGet("/api/semantic", async (HttpContext ctx,string q) => local && ai is { } service
-            ? Results.Json(await service.SearchAsync(q,ctx.RequestAborted)) : Results.NotFound());
+        app.MapGet("/api/semantic", async (HttpContext ctx,string q) => {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(local ? lifetime.Token : guests.Token,ctx.RequestAborted);
+            if (!CanAsk() || ai is not { } service) return Results.NotFound();
+            return Results.Json(await service.SearchAsync(q,linked.Token));
+        });
         app.MapPost("/api/chat", async (HttpContext ctx) => {
-            if (!local || ai is not { Enabled:true } service || !ctx.Request.HasJsonContentType())
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(local ? lifetime.Token : guests.Token, ctx.RequestAborted);
+            if (!CanAsk() || ai is not { Enabled:true } service || !ctx.Request.HasJsonContentType())
             { ctx.Response.StatusCode = 403; return; }
             ctx.Response.ContentType = "application/x-ndjson; charset=utf-8";
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, ctx.RequestAborted);
             var body = await ctx.Request.ReadFromJsonAsync<JsonElement>(linked.Token);
+            if (!local) {
+                if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("messages",out var messages)) { ctx.Response.StatusCode=400; return; }
+                string? docId = body.TryGetProperty("docId",out var doc) && doc.ValueKind==JsonValueKind.String ? doc.GetString() : null;
+                body = JsonSerializer.SerializeToElement(new { docId, messages });
+            }
             await service.ChatAsync(body, ctx.Response.Body, linked.Token);
         });
     }
@@ -180,6 +223,7 @@ internal sealed class Site : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         lifetime.Cancel();
+        guests.Cancel();
         Catalog.Changed -= OnChanged;
         try { await Task.WhenAll(listeners.Values.Select(StopListener)); }
         finally {

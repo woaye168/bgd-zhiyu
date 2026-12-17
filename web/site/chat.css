@@ -25,6 +25,9 @@ html:has(.chat.full) { overflow:hidden }
 .chat .toolbar { border-bottom:1px solid var(--edge); padding:12px; color:var(--muted); z-index:4; position:relative }
 .chat .toolbar button svg { width:17px; height:17px }
 .chat .models { min-width:0; margin-right:auto }
+.chat .fixed-model { display:flex; align-items:center; gap:7px; color:var(--ink); padding:6px }
+.chat .fixed-model svg { color:var(--accent); width:26px; height:26px }
+.chat .fixed-model span { display:grid; min-width:0; line-height:1.35 }
 .chat .models>button { max-width:100%; color:var(--ink) }
 .chat .models>button>span { display:grid; text-align:left; min-width:0; line-height:1.35 }
 .chat .models b { font-weight:400; color:var(--muted); font-size:12px }

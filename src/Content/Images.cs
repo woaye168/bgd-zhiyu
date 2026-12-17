@@ -6,8 +6,11 @@ public sealed partial class Catalog
     public (byte[] Data, string Mime)? Image(string docId, string relativePath)
     {
         if (string.IsNullOrWhiteSpace(docId) || !_snapshot.Entries.TryGetValue(docId, out var entry) ||
-            entry.SourceRoot is not { } root || string.IsNullOrWhiteSpace(relativePath) ||
+            string.IsNullOrWhiteSpace(relativePath) ||
             Path.IsPathRooted(relativePath) || relativePath.Contains(':')) return null;
+        if (entry.Document.Path.EndsWith(".docx", StringComparison.OrdinalIgnoreCase))
+            return entry.Pictures?.TryGetValue(relativePath, out var image) == true ? image : null;
+        if (entry.SourceRoot is not { } root) return null;
         try
         {
             var full = Path.GetFullPath(relativePath, Path.GetDirectoryName(entry.FullPath)!);
@@ -31,7 +34,7 @@ public sealed partial class Catalog
             {
                 if (part is "" or "." or ".." || part.EndsWith(' ') || part.EndsWith('.')) return null;
                 current = Path.Combine(current, part);
-                if (Ignored(Path.GetRelativePath(root, current).Replace('\\', '/'), part) ||
+                if (Ignored(Path.GetRelativePath(root, current).Replace('\\', '/'), part, _ignore) ||
                     File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint)) return null;
             }
             return (File.ReadAllBytes(current), mime);

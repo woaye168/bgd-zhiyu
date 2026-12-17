@@ -20,15 +20,19 @@ public sealed partial class AiService
         var offset = new { type = "integer", minimum = 0, description = "从 0 开始，翻页时传上次结果的 nextOffset" };
         var limit = new { type = "integer", minimum = 1, description = "本页最多返回条数" };
         var query = new { type = "string", description = "要查找的内容" };
+        var sheet = new { type = "string", description = "XLSX 工作表名，可用 sheetIndex 代替" };
+        var sheetIndex = new { type = "integer", minimum = 0, description = "get_outline 返回的可见表序号" };
+        var startRow = new { type = "integer", minimum = 1, description = "原始起始行号，含该行" };
+        var endRow = new { type = "integer", minimum = 1, description = "原始结束行号，含该行" };
         return [
             Tool("list_sources", "分页列出本库文件、文档源名称与文档 id", new { offset, limit }),
             Tool("search_docs", "在本库混合检索正文或仅按关键词搜索，最多 8 段", new { query,
                 mode = new { type = "string", @enum = new[] { "hybrid", "keyword" } }, top_k = limit }, "query"),
-            Tool("get_doc", "按字符偏移分页读取 Markdown 文档，每页最多 6000 字符", new { id, offset, limit }, "id"),
-            Tool("get_outline", "获取 Markdown 标题与章节锚点", new { id, offset, limit }, "id"),
+            Tool("get_doc", "Markdown / DOCX 按字符偏移分页读取。TXT 按原行号读取，offset 是零基行偏移", new { id, offset, limit, startRow, endRow }, "id"),
+            Tool("get_outline", "列出 Markdown / DOCX 标题锚点或 XLSX 可见工作表与原始行范围", new { id, offset, limit }, "id"),
             Tool("get_section", "读取指定标题下的正文，offset 为段内字符偏移", new { id, anchor = new { type = "string", description = "get_outline 中的 h-N" }, offset, limit }, "id", "anchor"),
-            Tool("read_csv", "分页读取 CSV 逻辑行（含表头）。offset 为行偏移，单页最多 50 行", new { id, offset, limit }, "id"),
-            Tool("search_csv", "查找含给定文本的 CSV 行。offset 为原表行偏移，返回行号从 1 开始", new { id, query, offset, limit }, "id", "query")
+            Tool("read_csv", "分页读取 CSV 逻辑行（含表头）或 XLSX 指定工作表的可见行，单页最多 50 行", new { id, sheet, sheetIndex, startRow, endRow, offset, limit }, "id"),
+            Tool("search_csv", "检索 CSV 或指定 XLSX 工作表，offset 是原表零基行偏移，结果保留原始行号", new { id, query, sheet, sheetIndex, startRow, endRow, offset, limit }, "id", "query")
         ];
     }
 
@@ -36,16 +40,16 @@ public sealed partial class AiService
     private sealed record ToolResult(object Body, string Summary, bool Ok = true);
 
     // One immutable view per question. No tool accepts a filesystem path, including CSV tools.
-    private sealed class ToolContext(AiService service, AiDoc[] docs, Passage[] passages, Metrics metrics, CancellationToken token)
+    private sealed partial class ToolContext(AiService service, AiDoc[] docs, Passage[] passages, Metrics metrics, CancellationToken token)
     {
         public List<Citation> Sources { get; } = [];
         public AiDoc? Find(string id) => docs.FirstOrDefault(d => d.Id == id);
 
-        public string Prompt(string currentId)
+        public static object Describe(AiDoc d) => new { id = d.Id, title = d.Title[..Math.Min(90, d.Title.Length)], format = d.Format };
+
+        public string Prompt()
         {
-            static object Describe(AiDoc d) => new { id = d.Id, title = d.Title[..Math.Min(90, d.Title.Length)], format = d.IsCsv ? "csv" : "md" };
             string prompt = Instructions;
-            if (Find(currentId) is { } current) prompt += "\n当前文档：" + JsonSerializer.Serialize(Describe(current), ContextJson);
             if (docs.Length is > 0 and <= 24)
             {
                 var catalog = JsonSerializer.Serialize(docs.Select(Describe), ContextJson);
@@ -121,7 +125,7 @@ public sealed partial class AiService
                     {
                         id = d.Id, title = d.Title, sourceId = d.SourceId, source = d.SourceName,
                         path = Path.IsPathRooted(d.Path) ? Path.GetFileName(d.Path) : d.Path,
-                        format = d.IsCsv ? "csv" : "md"
+                        format = d.Format
                     }).ToArray();
                     int? nextOffset = offset + files.Length < docs.Length ? offset + files.Length : null;
                     return new(new { files, count = docs.Length, nextOffset }, $"列出 {files.Length} 个文件，共 {docs.Length} 个");
@@ -132,20 +136,29 @@ public sealed partial class AiService
                     var indexed = passages.Length > 0 ? passages : docs.SelectMany(d => Split(d, token)).ToArray();
                     var ranked = service.Rank(query, token, indexed, Field(args, "mode") == "keyword", metrics.Search);
                     var hits = Consolidate(indexed, ranked)
-                        .Take(Number(args, "top_k", 5, 1, 8)).Select(p => new
+                        .Take(Number(args, "top_k", 5, 1, 8)).Select(p =>
                         {
-                            id = p.Id, title = p.Title, anchor = p.Anchor, text = p.Text, format = Find(p.Id)?.IsCsv == true ? "csv" : "md",
-                            number = Cite(p.Id, p.Title, p.Anchor)
+                            var anchor = Locate(p, query);
+                            return new { id = p.Id, title = p.Title, anchor, text = p.Text, format = Find(p.Id)?.Format,
+                                number = Cite(p.Id, p.Title, anchor) };
                         }).ToArray();
                     return new(new { hits }, $"找到 {hits.Length} 段相关内容");
                 }
                 if (Find(Field(args, "id")) is not { } doc) return Error("文档不在当前知识库，请先用 list_sources 查询有效 id");
-                if (name is "read_csv" or "search_csv")
+                if (doc.Format == "xlsx" && name == "get_outline") return Workbook(doc, offset, Limit(40, 80));
+                bool plain = doc.Format == "txt";
+                if (plain && name != "get_doc") return Error("TXT 纯文本请使用 get_doc 按行读取");
+                if (plain || name is "read_csv" or "search_csv")
                 {
-                    if (!doc.IsCsv) return Error("请提供 CSV 文档的 id");
-                    return Csv(doc, name == "search_csv" ? query : "", offset, Limit(15, 50));
+                    if (offset == int.MaxValue || !RowRange(args, offset, out int first, out int last)) return Error("行范围无效，请使用从 1 开始的原始行号");
+                    int limit = Limit(plain ? 30 : 15, 50);
+                    if (plain) return PlainText(doc, first, last, limit);
+                    string filter = name == "search_csv" ? query : "";
+                    if (doc.Format == "xlsx") return Worksheet(doc, args, first, last, limit, filter);
+                    if (!doc.IsCsv) return Error("请提供 CSV 或 XLSX 文档的 id");
+                    return Csv(doc, filter, first - 1, last, limit);
                 }
-                if (doc.IsCsv) return Error("请使用 read_csv 或 search_csv 按逻辑行读取此表格");
+                if (doc.IsCsv || doc.Format == "xlsx") return Error("请使用 read_csv 或 search_csv 按行读取此表格");
                 var sections = Catalog.SectionsOf(doc.Text);
                 if (name == "get_outline")
                 {
@@ -183,7 +196,7 @@ public sealed partial class AiService
             catch (MalformedLineException) { return Error("CSV 引号或分隔符格式异常，无法可靠读取"); }
         }
 
-        private ToolResult Csv(AiDoc doc, string query, int offset, int limit)
+        private ToolResult Csv(AiDoc doc, string query, int offset, int last, int limit)
         {
             using var parser = new TextFieldParser(new StringReader(doc.Text))
             {
@@ -193,7 +206,7 @@ public sealed partial class AiService
             List<object> rows = [];
             int row = 0, chars = 0;
             int? nextOffset = null;
-            while (!parser.EndOfData)
+            while (row < last && !parser.EndOfData)
             {
                 token.ThrowIfCancellationRequested();
                 if (rows.Count == limit || chars >= 8000) { nextOffset = row; break; }

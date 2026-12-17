@@ -1,5 +1,5 @@
 #requires -Version 7.3
-param([ValidateSet('All','AI','Reader','Manager','Desktop')][string]$Scope='All')
+param([ValidateSet('All','AI','Reader','Manager','Desktop','Files','Editor')][string]$Scope='All')
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 Push-Location (Join-Path $PSScriptRoot '..')
@@ -9,6 +9,11 @@ try {
     }
     if ($Scope -in 'All','Reader') { node web/site/smoke.mjs }
     if ($Scope -in 'All','Manager') { node web/manager/smoke.mjs }
+    if ($Scope -in 'All','Editor') { node web/editor/smoke.mjs }
+    if ($Scope -in 'All','Files') {
+        dotnet run --project tests/Content -c Release
+        dotnet run --project tests/Files -c Release
+    }
     if ($Scope -eq 'Desktop') {
         $id=[guid]::NewGuid().ToString('N')
         $out=Join-Path $PWD "artifacts/desktop-$id"

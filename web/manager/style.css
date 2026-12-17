@@ -122,9 +122,15 @@ textarea { resize: vertical; min-height: 54px }
 .source-list { margin-top: 11px }
 .source-editor { padding: 9px 12px; gap: 12px }
 .source-editor .hint { font-size: 12px }
-.toggle-group { margin-top:18px; gap:0; padding:13px 0; background:#fafafc }
-.toggle-group label { flex:1; justify-content:space-between; padding:0 17px; font-size:13px; font-weight:500; cursor:pointer }
-.toggle-group label + label { border-left:1px solid var(--line) }
+.toggle-group { margin-top:18px; gap:0; padding:13px 0; background:#fafafc; overflow:visible }
+.switch-item { flex:1; padding:0 17px; gap:4px }
+.switch-item + .switch-item { border-left:1px solid var(--line) }
+.toggle-group label { flex:1; justify-content:space-between; font-size:13px; font-weight:500; cursor:pointer }
+.switch-item:has(.lan-settings) { position:relative }
+.switch-item .lan-settings { position:absolute; right:58px; z-index:2 }
+.lan-settings > button.icon { width:24px; height:24px; margin-block:-3px }
+.lan-settings .panel { right:-36px; left:auto }
+.toggle-group .lan-ai { padding:6px 8px; gap:20px }
 .toggle-group label:has(:disabled) { opacity:.65; cursor:default }
 input[role=switch] {
   appearance: none; background: #c3c4cf; width: 32px; height: 19px; flex: none;
@@ -138,6 +144,7 @@ input[role=switch]:checked { background: var(--accent) }
 input[role=switch]:disabled { cursor:default }
 input[role=switch]:checked::before { transform: translateX(13px) }
 .toast {
+  z-index:10;
   position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); font-size: 13px;
   padding: 6px 8px 6px 16px; max-width: 80vw; color: white; background: #292a34;
   border-radius: 10px; box-shadow: 0 8px 25px #1d1e301a; overflow-wrap: anywhere;
@@ -147,6 +154,7 @@ input[role=switch]:checked::before { transform: translateX(13px) }
 .spin { animation: rotate 1s linear infinite }
 @keyframes rotate { to { transform: rotate(360deg) } }
 @media (max-width: 900px), (max-height: 630px) {
+  .switch-item { padding-inline:12px }
   .page { width: min(720px, 90%); padding: 24px 0 }
   section { margin-top: 20px }
   .setting { padding: 12px 0 }

@@ -5,13 +5,17 @@ using System.Text;
 namespace Zhiyu;
 
 public record Source(string Id, string Name, string Path, bool Enabled = true);
-public record Doc(string Id, string SourceId, string Path, string Title, string Text);
+public record Doc(string Id, string SourceId, string Path, string Title, string Text,
+    string Error = "", Sheet[]? Sheets = null);
+public record Sheet(string Name, SheetRow[] Rows);
+public record SheetRow(int Number, string[] Cells);
 
 /// <summary>每个站点持有自己的快照。读者只看到一次完整扫描的结果。</summary>
 public sealed partial class Catalog : IDisposable
 {
     private sealed record Entry(Doc Document, string FullPath, string? SourceRoot,
-        long Size, DateTime Modified, Section[] Sections);
+        long Size, DateTime Modified, Section[] Sections,
+        Dictionary<string, (byte[] Data, string Mime)>? Pictures = null);
 
     private sealed record Snapshot(Dictionary<string, Entry> Entries, IReadOnlyList<Doc> Docs,
         string HomeId, string Revision, string Status);
@@ -38,8 +42,7 @@ public sealed partial class Catalog : IDisposable
     {
         _sources = sources.Where(s => s.Enabled).ToArray();
         _home = home;
-        _ignore = ignore.Select(p => p.Trim().Replace('\\', '/').Trim('/'))
-            .Where(p => p.Length > 0).ToArray();
+        _ignore = NormalizePatterns(ignore);
         _autoRefresh = autoRefresh;
         _lifetime = _stop.Token;
     }
@@ -98,14 +101,31 @@ public sealed partial class Catalog : IDisposable
     private static string Decode(byte[] bytes)
     {
         if (bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble)) return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        if (bytes.AsSpan().StartsWith(Encoding.Unicode.Preamble)) return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+        if (bytes.AsSpan().StartsWith(Encoding.BigEndianUnicode.Preamble)) return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
         try { return Utf8.GetString(bytes); }
         catch (DecoderFallbackException) { return Gbk.GetString(bytes); }
     }
 
-    private bool Ignored(string relative, string name)
+    private static string[] NormalizePatterns(string[] rules) => rules
+        .Select(p => p.Trim().Replace('\\', '/').Trim('/')).Where(p => p.Length > 0).ToArray();
+
+    public static bool IsIgnored(string relative, string[] patterns)
     {
-        if (name.Equals(".git", StringComparison.OrdinalIgnoreCase)) return true;
-        foreach (var pattern in _ignore)
+        var rules = NormalizePatterns(patterns);
+        string path = "";
+        foreach (var name in relative.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            path = path.Length == 0 ? name : $"{path}/{name}";
+            if (Ignored(path, name, rules)) return true;
+        }
+        return false;
+    }
+
+    private static bool Ignored(string relative, string name, string[] rules)
+    {
+        if (name.Equals(".git", StringComparison.OrdinalIgnoreCase) || name.StartsWith("~$", StringComparison.Ordinal)) return true;
+        foreach (var pattern in rules)
         {
             var value = pattern.Contains('/') ? relative : name;
             if (FileSystemName.MatchesSimpleExpression(pattern, value, true)) return true;
@@ -124,7 +144,9 @@ public sealed partial class Catalog : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             var extension = file.Extension.ToLowerInvariant();
-            if (extension is not (".md" or ".csv")) return;
+            if (extension is not (".md" or ".csv" or ".txt" or ".xlsx" or ".docx") ||
+                file.Name.StartsWith("~$", StringComparison.Ordinal) ||
+                root == null && sourceId != "__home" && Ignored(relative, file.Name, _ignore)) return;
             var id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sourceId + "\0" + relative)))[..32];
             try
             {
@@ -137,12 +159,48 @@ public sealed partial class Catalog : IDisposable
                     next[id] = cached;
                     return;
                 }
-                var text = Decode(File.ReadAllBytes(file.FullName));
-                var sections = extension == ".md" ? SectionsOf(text) : [];
-                var title = sections.FirstOrDefault()?.Heading;
-                if (string.IsNullOrEmpty(title)) title = Path.GetFileNameWithoutExtension(file.Name);
-                var doc = new Doc(id, sourceId, relative, title, text);
-                next[id] = new(doc, file.FullName, root, size, modified, sections);
+                var doc = new Doc(id, sourceId, relative, Path.GetFileNameWithoutExtension(file.Name), "");
+                Dictionary<string, (byte[] Data, string Mime)>? pictures = null;
+                try
+                {
+                    var bytes = ReadSnapshot(file.FullName, extension is ".docx" or ".xlsx");
+                    if (extension is ".docx" or ".xlsx")
+                    {
+                        using var office = new OfficePackage(bytes, ct);
+                        if (extension == ".docx")
+                        {
+                            doc = doc with { Text = office.Word() };
+                            pictures = office.Pictures;
+                        }
+                        else
+                        {
+                            var sheets = office.Workbook();
+                            doc = doc with { Sheets = sheets, Text = OfficePackage.IndexText(sheets) };
+                        }
+                    }
+                    else doc = doc with { Text = Decode(bytes) };
+                }
+                catch (OfficeLimitException ex) { doc = doc with { Error = ex.Message }; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // 文件被外部程序独占时保留可见入口。时间戳可能不变，下一轮仍要重试。
+                    const string error = "暂时无法读取，文件可能被独占或无访问权限。关闭占用程序后请刷新。";
+                    if (before.Entries.TryGetValue(id, out var failed) && failed.Document.Error == error)
+                    {
+                        next[id] = failed;
+                        return;
+                    }
+                    doc = doc with { Error = error };
+                    size = -1;
+                }
+                catch (Exception ex) when (ex is InvalidDataException or System.Xml.XmlException or
+                    ArgumentException or FormatException or OverflowException or NotSupportedException or InvalidOperationException)
+                {
+                    doc = doc with { Error = "文件损坏、已加密或格式不受支持。请在 Office 中打开后另存为未加密文件。" };
+                }
+                var sections = extension is ".md" or ".docx" ? SectionsOf(doc.Text) : [];
+                if (sections.FirstOrDefault()?.Heading is { Length: > 0 } title) doc = doc with { Title = title };
+                next[id] = new(doc, file.FullName, root, size, modified, sections, pictures);
             }
             catch (Exception ex) when (IsFileError(ex)) { errors++; }
         }
@@ -173,7 +231,7 @@ public sealed partial class Catalog : IDisposable
                             ct.ThrowIfCancellationRequested();
                             if ((item.Attributes & FileAttributes.ReparsePoint) != 0) continue;
                             var relative = Path.GetRelativePath(full, item.FullName).Replace('\\', '/');
-                            if (Ignored(relative, item.Name)) continue;
+                            if (Ignored(relative, item.Name, _ignore)) continue;
                             if (item is DirectoryInfo child) pending.Push(child);
                             else if (item is FileInfo file) AddFile(id, full, file, relative);
                         }
@@ -206,12 +264,26 @@ public sealed partial class Catalog : IDisposable
             catch (Exception ex) when (IsFileError(ex)) { errors++; }
         }
 
-        var status = $"已索引 {next.Count} 篇文档" + (errors > 0 ? $"，{errors} 项无法读取" : "");
+        int failed = next.Values.Count(e => e.Document.Error.Length > 0);
+        errors += failed;
+        var status = $"已索引 {next.Count - failed} 篇文档" + (errors > 0 ? $"，{errors} 项无法读取" : "");
         if (!force && before.Status == status && before.HomeId == homeId && next.Count == before.Entries.Count &&
             next.All(pair => ReferenceEquals(pair.Value, before.Entries.GetValueOrDefault(pair.Key)))) return before;
 
         var docs = next.Values.Select(entry => entry.Document).OrderBy(d => Array.FindIndex(_sources, s => s.Id == d.SourceId))
             .ThenBy(d => d.Path, StringComparer.OrdinalIgnoreCase).ToArray();
         return new(next, Array.AsReadOnly(docs), homeId, Guid.NewGuid().ToString("N"), status);
+    }
+
+    // 只在复制快照时持有文件句柄，允许 Excel、Word 保存和替换源文件。
+    private static byte[] ReadSnapshot(string path, bool office)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        long size = stream.Length;
+        if (office && size > 64L * 1024 * 1024) throw new OfficeLimitException("Office 文件超过 64 MB 读取上限。");
+        if (size > 256L * 1024 * 1024) throw new OfficeLimitException("文本文件超过 256 MB 读取上限。");
+        var bytes = new byte[checked((int)size)];
+        stream.ReadExactly(bytes);
+        return bytes;
     }
 }

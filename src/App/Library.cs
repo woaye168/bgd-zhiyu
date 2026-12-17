@@ -10,6 +10,7 @@ internal sealed record Library
     public string Name { get; init; } = "";
     public int Port { get; init; }
     public bool Lan { get; init; }
+    public bool LanAi { get; init; } = true;
     public bool Ai { get; init; } = true;
     public string PreferredAdapter { get; init; } = "";
     public bool AutoRefresh { get; init; } = true;

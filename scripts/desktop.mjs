@@ -1,7 +1,7 @@
 import { chromium } from 'playwright-core'
 import { spawn } from 'node:child_process'
 import { join, resolve } from 'node:path'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, writeFile, copyFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -12,7 +12,7 @@ const profile = resolve(process.argv[3])
 assert.match(profile, /[\\/]artifacts[\\/]test-[a-f0-9]{32}$/)
 const libs = JSON.parse(await readFile(join(profile, 'libraries.json'), 'utf8'))
 assert.equal(libs[0].name,'战斗系统')
-let documents, checkedBoth = false
+let documents, checkedBoth = false, requestedModel
 const api = createServer(async (req,res) => {
   if (req.url === '/v1/models') {
     res.setHeader('Content-Type','application/json')
@@ -23,6 +23,7 @@ const api = createServer(async (req,res) => {
     res.setHeader('Content-Type','text/event-stream')
     const {input,model,store} = JSON.parse(data)
     assert.equal(store,false)
+    requestedModel=model
     const tools = input.filter(m=>m.type==='function_call_output')
     const n = tools.length
     const doc = documents.find(d=>d.path.endsWith(n===0?'.md':'.csv'))
@@ -43,6 +44,12 @@ await once(api,'listening')
 const settings = join(profile,'ai.json')
 const originalSettings = await readFile(settings, 'utf8')
 const originalLibraries = await readFile(join(profile,'libraries.json'),'utf8')
+const sourceDir=libs[0].sources[0].path
+assert.ok(resolve(sourceDir).startsWith(profile+'\\'))
+const notes=join(sourceDir,'笔记.md')
+libs[1].sources.push({name:'共用笔记',id:'2a1d30db96fb4ecf994a96b75e8f730a',path:notes,enabled:true})
+libs[1].autoRefresh=false
+await writeFile(join(profile,'libraries.json'),JSON.stringify(libs))
 await writeFile(settings, JSON.stringify({baseUrl:`http://127.0.0.1:${api.address().port}/v1`,apiKey:'',models:['test-a'],embeddingDir:'',rerankerDir:''}))
 const processApp = spawn(exe, ['--preview', profile], {stdio:'inherit', env:{...process.env,
   ZHIYU_API_KEY:'',
@@ -64,6 +71,43 @@ try {
   const ui = context.pages()[0] || await context.waitForEvent('page',{timeout:10000})
   ui.setDefaultTimeout(9000)
   const action = name => ui.getByRole('button', {name, exact:true}).click()
+  for(const f of ['guide.docx','skills.xlsx']) await copyFile(join('tests/Content/Samples',f),join(sourceDir,f))
+  await writeFile(join(sourceDir,'规则.txt'),'奖励规则\n见习术士额外获得 7 点法力。')
+  await writeFile(join(sourceDir,'笔记.md'),'# 测试笔记\n\n这是一份文档。\n')
+  await action('文件列表')
+  const fixture = libs[0].home
+  const initial = await readFile(fixture,'utf8')
+  try {
+    const row=ui.locator('.browser tbody tr').filter({hasText:'README.md'})
+    await row.waitFor()
+    await ui.screenshot({path:join(profile,'files.png')})
+    const windowReady=context.waitForEvent('page',{timeout:15000})
+    await row.dblclick()
+    const editor=await windowReady
+    editor.setDefaultTimeout(10000)
+    const source=editor.getByRole('textbox',{name:'Markdown 源码'})
+    await editor.locator('textarea[aria-label="Markdown 源码"], .tiptap').first().waitFor()
+    if(!await source.isVisible()) await editor.getByRole('button',{name:'源码',exact:true}).click()
+    await source.fill('# 本机尚未保存')
+    await writeFile(fixture,'# 外部修改\n')
+    await editor.getByText('查看差异',{exact:true}).first().waitFor()
+    assert.equal(await readFile(fixture,'utf8'),'# 外部修改\n')
+    assert.match(await source.inputValue(),/本机尚未保存/)
+    await editor.screenshot({path:join(profile,'conflict.png')})
+    await editor.getByRole('button',{name:'查看差异',exact:true}).first().click()
+    await editor.locator('dialog[open] .diff').getByText('# 外部修改',{exact:false}).first().waitFor()
+    const overwrite = editor.getByRole('button',{name:'仍然覆盖',exact:true}).last()
+    if(process.env.ZHIYU_TEST_KEYBOARD) await overwrite.press('Enter')
+    else await overwrite.click()
+    await editor.waitForFunction(()=>window.zhiyuDirty===false,null,{polling:150}).catch(async error=>{
+      console.error('Editor state',await editor.locator('body').innerText(),await readFile(fixture,'utf8'))
+      throw error
+    })
+    assert.match(await readFile(fixture,'utf8'),/本机尚未保存/)
+    await writeFile(fixture,'# 外部重载\n')
+    await editor.waitForFunction(()=>document.body.innerText.includes('外部重载')||document.querySelector('textarea')?.value.includes('外部重载'))
+  } finally {await writeFile(fixture,initial)}
+  await action('返回知识库')
   await action('启动站点')
   await ui.getByText('打开站点').waitFor()
   await ui.screenshot({path:join(profile,'manager.png')})
@@ -91,12 +135,31 @@ try {
   } finally { await writeFile(libs[0].home,original) }
   await page.locator('article h1').getByText('角色设计').waitFor({timeout:14000})
   const toggle=async(name,enabled)=>{
+    await ui.bringToFront()
     const el=ui.getByRole('switch',{name,exact:true})
     if(await el.isChecked()!==enabled) await el.click()
     await ui.waitForFunction(([name,enabled])=>[...document.querySelectorAll('.toggle-group label')].some(l=>l.textContent.trim()===name&&l.querySelector('input').checked===enabled),[name,enabled])
   }
   const revision=(await libInfo()).revision
   await toggle('局域网访问',true)
+  const lan = (await ui.locator('.address code').allTextContents())[1]
+  if (lan) {
+    const guest=await (await fetch(lan+'api/library')).json()
+    assert.equal(guest.ai,true)
+    assert.deepEqual(guest.models,[])
+    const ask=()=>fetch(lan+'api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:'test-b',messages:[{role:'user',content:'测试问答'}]})})
+    const result = await ask()
+    assert.ok((await result.text()).includes('metrics'))
+    assert.equal(requestedModel,'test-a')
+    await action('局域网设置')
+    const permission=ui.getByRole('switch',{name:'允许局域网使用星澜'})
+    await permission.click()
+    const deadline=Date.now()+5000
+    while ((await (await fetch(lan+'api/library')).json()).ai && Date.now()<deadline) await new Promise(r=>setTimeout(r,100))
+    assert.equal((await ask()).status,403)
+    assert.equal((await libInfo()).ai,true)
+    console.log('LAN model restriction, hidden settings and live revocation passed')
+  }
   await toggle('局域网访问',false)
   await toggle('自动刷新',false)
   await toggle('自动刷新',true)
@@ -121,6 +184,64 @@ try {
   await page.locator('.chat strong').getByText('78',{exact:true}).or(page.locator('.chat strong').filter({hasText:'78'})).first().waitFor()
   assert.ok(checkedBoth,'工具未能同时读取 Markdown 与 CSV')
   await page.screenshot({path:join(profile,'chat.png')})
+  const locate=async(query,file,anchor)=>{
+    const results=await (await fetch(base+'api/search?q='+encodeURIComponent(query))).json()
+    const doc=documents.find(d=>d.path===file)
+    const hit=results.find(x=>x.id===doc.id)
+    assert.equal(hit?.anchor,anchor)
+    await page.goto(`${base}?doc=${doc.id}#${anchor}`)
+    await page.locator('#'+anchor).waitFor()
+  }
+  await locate('见习术士额外','规则.txt','t-2')
+  await locate('山谷精灵','skills.xlsx','x-1-821')
+  await page.locator('.workbook tr.target').getByText('山谷精灵').waitFor()
+  await page.locator('.workbook .tabs a').first().click()
+  await page.locator('.workbook').getByText('疾风').waitFor()
+  await page.screenshot({path:join(profile,'workbook.png')})
+  await locate('SKILL_1024','guide.docx','h-2')
+  await page.waitForFunction(()=>document.querySelector('article img')?.naturalWidth===8)
+  await page.screenshot({path:join(profile,'word.png')})
+  assert.deepEqual(await (await fetch(base+'api/search?q='+encodeURIComponent('仅限内部'))).json(),[])
+  await ui.locator('nav button').nth(1).click()
+  await action('启动站点')
+  await ui.getByText('打开站点').waitFor()
+  await ui.locator('nav button').first().click()
+  await action('文件列表')
+  const openEditor=context.waitForEvent('page',{timeout:15000})
+  const note=ui.locator('.browser tbody tr').filter({hasText:'笔记.md'})
+  await note.dblclick()
+  const visual=await openEditor
+  const paper=visual.locator('.tiptap')
+  await paper.waitFor({timeout:12000})
+  await paper.click()
+  await visual.keyboard.press('Control+End')
+  await visual.keyboard.insertText('同步验证内容')
+  await visual.keyboard.press('Control+s')
+  await visual.waitForFunction(()=>window.zhiyuDirty===false,null,{polling:150,timeout:10000})
+  await visual.screenshot({path:join(profile,'visual.png')})
+  assert.match(await readFile(notes,'utf8'),/同步验证内容/)
+  for(const lib of libs) {
+    const end=Date.now()+5000
+    let hits=[]
+    do {
+      hits=await (await fetch(`http://127.0.0.1:${lib.port}/api/search?q=`+encodeURIComponent('同步验证内容'))).json()
+      if(hits.length) break
+      await new Promise(r=>setTimeout(r,100))
+    } while(Date.now()<end)
+    assert.ok(hits.length, 'Expected shared file to refresh in '+lib.name)
+  }
+  await action('返回知识库')
+  await ui.locator('nav button').nth(1).click()
+  await ui.getByRole('button',{name:'文件列表',exact:true}).last().click()
+  const count=context.pages().length
+  await ui.locator('.browser tbody tr').filter({hasText:'笔记.md'}).dblclick()
+  await visual.waitForFunction(()=>document.hasFocus(),null,{polling:150,timeout:8000})
+  assert.equal(context.pages().length,count)
+  await action('返回知识库')
+  await action('停止')
+  await ui.locator('nav button').first().click()
+  console.log('Visual save, shared library refresh and one-window-per-path passed')
+  console.log('Office samples, private content filtering, image and line anchors passed')
   console.log('AI enabled live, model discovery, default selection and streaming passed')
   await action('重启')
   await action('停止')

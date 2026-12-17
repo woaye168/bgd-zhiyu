@@ -3,11 +3,12 @@ import { nextTick, onMounted, ref, watch } from 'vue'
 import { Search, X } from 'lucide-vue-next'
 import { link, request } from './library.js'
 
-defineProps({ semantic: Boolean })
+const props = defineProps({ semantic: Boolean })
 const emit = defineEmits(['close'])
 const field = ref(), query = ref(''), mode = ref('search'), results = ref([]), state = ref('')
 let openWhenReady = false
 onMounted(() => field.value.focus())
+watch(() => props.semantic, available => { if (!available) mode.value='search' })
 watch([query, mode], ([q, method], _, cleanup) => {
   openWhenReady = false
   results.value = []

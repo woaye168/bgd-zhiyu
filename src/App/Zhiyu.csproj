@@ -5,7 +5,7 @@
     <OutputType>WinExe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.3.2</Version>
+    <Version>0.4.0</Version>
     <Product>知屿</Product>
     <Company>BGD</Company>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -17,6 +17,7 @@
     <None Update="zhiyu.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../LICENSE" Link="Zhiyu-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../Content/Content.csproj" />
+    <ProjectReference Include="../Files/Files.csproj" />
     <ProjectReference Include="../Ai/Ai.csproj" />
     <Content Include="../../dist/**/*" Link="web/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

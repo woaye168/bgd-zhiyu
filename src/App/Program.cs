@@ -30,7 +30,7 @@ internal static class Program
     }
 }
 
-internal sealed class Dashboard : Form
+internal sealed partial class Dashboard : Form
 {
     private readonly Store store;
     private readonly Updates updates;
@@ -46,6 +46,7 @@ internal sealed class Dashboard : Form
     public Dashboard(Store store)
     {
         this.store = store;
+        RegisterTools();
         updates = new Updates(store.Root, Assembly.GetExecutingAssembly().GetName().Version!, () => { upgrading = true; Close(); });
         downloads = new ModelDownload(Path.Combine(store.Root, "models"));
         downloads.Completed += OnModelReady;
@@ -170,6 +171,14 @@ internal sealed class Dashboard : Form
             } catch (Exception ex) { store.Log(ex.Message); }
             finally { checkingClose = false; }
         }
+        checkingClose=true;
+        var windows=editors.Values.ToArray();
+        foreach (var editor in windows) {
+            if (editor.IsDisposed || await editor.CanCloseAsync()) continue;
+            checkingClose=false;
+            return;
+        }
+        foreach (var editor in windows) if (!editor.IsDisposed) editor.CloseConfirmed();
         closing = true;
         Enabled = false;
         NetworkChange.NetworkAddressChanged -= NetworkChanged;
@@ -196,7 +205,7 @@ internal sealed class Dashboard : Form
                     libraries = store.Items.Select(x => {
                         sites.TryGetValue(x.Id, out var s);
                         return new { x.Id, x.Name, x.Port, x.Lan, x.Ai, x.AutoRefresh, x.Home, x.Ignore, x.Sources,
-                            x.PreferredAdapter, adapters, networkStatus = s?.NetworkStatus ?? "",
+                            x.PreferredAdapter, x.LanAi, adapters, networkStatus = s?.NetworkStatus ?? "",
                             running = s != null, urls = s?.Urls ?? [], count = s?.Catalog.Docs.Count ?? 0,
                             status = s?.Catalog.Status ?? "已停止", aiStatus = s?.AiStatus ?? "", aiSummary = s?.AiSummary ?? "" };
                     }).ToArray()
@@ -206,11 +215,12 @@ internal sealed class Dashboard : Form
                     using var folder = new FolderBrowserDialog { Description = "选择文档源目录", UseDescriptionForTitle = true };
                     return folder.ShowDialog(this) == DialogResult.OK ? folder.SelectedPath : "";
                 }
-                using (var file = new OpenFileDialog { Filter = Field("kind") == "home" ? "Markdown|*.md" : "Markdown 或 CSV|*.md;*.csv" })
+                using (var file = new OpenFileDialog { Filter = Field("kind") == "home" ? "Markdown|*.md" : "知屿文档|*.md;*.csv;*.txt;*.xlsx;*.docx" })
                     return file.ShowDialog(this) == DialogResult.OK ? file.FileName : "";
             case "save": {
                 var value = data.Deserialize<Library>(Store.Json)!;
                 var old = store.Items.FirstOrDefault(x => x.Id == value.Id);
+                if (old != null && !data.TryGetProperty("lanAi",out _)) value = value with { LanAi=old.LanAi };
                 var lib = value.Normalize(store.Items.Where(x => x != old));
                 List<Library> updated = [..store.Items];
                 if (old == null) updated.Add(lib); else updated[updated.IndexOf(old)] = lib;
@@ -253,15 +263,20 @@ internal sealed class Dashboard : Form
             }
             case "update": _ = updates.CheckAsync(); return null;
             case "updateStatus": return updates.Current;
-            case "installUpdate": _ = updates.InstallAsync(); return null;
+            case "installUpdate":
+                if (editors.Count>0) throw new InvalidOperationException("请先保存并关闭知屿编辑器，再更新应用");
+                _ = updates.InstallAsync(); return null;
         }
         var item = store.Items.Single(x => x.Id == Field("id"));
         switch (action) {
+            case "files": case "fileAction":
+                return await FileActionAsync(item,Field("sourceId"),Field("path"),Field("query"),action=="files"?"list":Field("verb"));
             case "toggle": {
                 var raw = data.GetProperty("value");
                 var changed = Field("field") switch {
                     "ai" => item with { Ai = raw.GetBoolean() },
                     "lan" => item with { Lan = raw.GetBoolean() },
+                    "lanAi" => item with { LanAi = raw.GetBoolean() },
                     "autoRefresh" => item with { AutoRefresh = raw.GetBoolean() },
                     "preferredAdapter" => item with { PreferredAdapter = raw.GetString() ?? "" },
                     _ => throw new ArgumentException("未知的站点设置")
