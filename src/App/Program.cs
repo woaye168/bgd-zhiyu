@@ -47,6 +47,7 @@ internal sealed partial class Dashboard : Form
     {
         this.store = store;
         RegisterTools();
+        _ = Task.Run(PrepareList);
         updates = new Updates(store.Root, Assembly.GetExecutingAssembly().GetName().Version!, () => { upgrading = true; Close(); });
         downloads = new ModelDownload(Path.Combine(store.Root, "models"));
         downloads.Completed += OnModelReady;
@@ -92,7 +93,7 @@ internal sealed partial class Dashboard : Form
         var msg = JsonSerializer.Deserialize<JsonElement>(e.WebMessageAsJson);
         if (!msg.TryGetProperty("id", out var id)) return;
         var action = msg.GetProperty("action").GetString();
-        bool serialized = action is not ("aiProbe" or "aiModels" or "modelProgress" or "updateStatus");
+        bool serialized = action is not ("aiProbe" or "aiModels" or "modelProgress" or "updateStatus" or "files" or "cancelFiles");
         if (serialized) await gate.WaitAsync();
         object? result = null;
         string? error = null;
@@ -100,6 +101,8 @@ internal sealed partial class Dashboard : Form
             if (closing) return;
             msg.TryGetProperty("data", out var data);
             result = await DispatchAsync(action, data);
+        } catch (OperationCanceledException) when (action == "files") {
+            error = "目录读取已取消";
         } catch (Exception ex) {
             error = ex.Message;
             store.Log(action is "aiModels" or "aiSave" or "aiProbe" ? "AI 配置操作失败" : error);
@@ -210,6 +213,10 @@ internal sealed partial class Dashboard : Form
                             status = s?.Catalog.Status ?? "已停止", aiStatus = s?.AiStatus ?? "", aiSummary = s?.AiSummary ?? "" };
                     }).ToArray()
                 };
+            case "cancelFiles":
+                fileScan?.Cancel();
+                fileView = null;
+                return null;
             case "pick":
                 if (Field("kind") == "folder") {
                     using var folder = new FolderBrowserDialog { Description = "选择文档源目录", UseDescriptionForTitle = true };
@@ -269,8 +276,9 @@ internal sealed partial class Dashboard : Form
         }
         var item = store.Items.Single(x => x.Id == Field("id"));
         switch (action) {
-            case "files": case "fileAction":
-                return await FileActionAsync(item,Field("sourceId"),Field("path"),Field("query"),action=="files"?"list":Field("verb"));
+            case "files": return await FilePageAsync(item, data);
+            case "fileAction":
+                return await FileActionAsync(item,Field("sourceId"),Field("path"),Field("verb"));
             case "toggle": {
                 var raw = data.GetProperty("value");
                 var changed = Field("field") switch {

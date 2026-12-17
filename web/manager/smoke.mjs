@@ -49,8 +49,13 @@ try {
               if (!payload.query && path.slice(prefix.length).includes('/')) return [{name:'世界观',path:'世界观',folder:true}]
               return [{name,path,folder:false,size:1024*(i+1),modified:`2026-12-0${i+1}T08:00:00Z`,plugin:name.endsWith('.md')?'内置编辑器':''}]
             })
-            result={entries,single}; break
+            const filtered=entries.filter(e=>e.folder || (/\.(md|txt|docx|xlsx|csv)$/i.test(e.name)&&(!payload.filter||e.name.toLowerCase().endsWith('.'+payload.filter))))
+            filtered.sort((a,b)=>a.folder!==b.folder ? (a.folder?-1:1) :
+              (payload.reverse?-1:1)*(payload.sort==='size'?a.size-b.size:payload.sort==='modified'?a.modified.localeCompare(b.modified):a.name.localeCompare(b.name,'zh-CN',{numeric:true})))
+            const page=Math.min(payload.page,Math.max(0,Math.ceil(filtered.length/50)-1))
+            result={entries:filtered.slice(page*50,page*50+50),total:filtered.length,page,pageSize:50,single}; break
           }
+          case 'cancelFiles': break
           case 'fileAction':
             if(payload.verb==='read') data.list.libraries.find(lib=>lib.id===payload.id).running=true
             break
@@ -89,7 +94,9 @@ try {
           case 'update': data.update={state:'available',message:'可升级',version:'v1.1.0'}; break
           case 'installUpdate': data.update={state:'downloading',message:'正在下载 12%'}; break
         }
-        queueMicrotask(()=>listener({data:{id,error,result:structuredClone(result)}}))
+        const respond=()=>listener({data:{id,error,result:structuredClone(result)}})
+        if(action==='files' && data.pauseList) window.finishList=respond
+        else queueMicrotask(respond)
       }
     }
   })
@@ -228,6 +235,13 @@ try {
   assert.equal(await page.evaluate(()=>window.zhiyuDirty),false)
   await button('启动站点').waitFor()
   await button('打开文件夹').first().click()
+  await page.evaluate(()=>mock.pauseList=true)
+  await button('文件列表').first().click()
+  await page.getByText('正在读取…',{exact:true}).waitFor()
+  await click('返回知识库')
+  await page.evaluate(()=>{ mock.pauseList=false; window.finishList() })
+  assert.equal(await page.evaluate(()=>mock.calls.some(c=>c.action==='cancelFiles')),true)
+  await button('启动站点').waitFor()
   await button('文件列表').first().click()
   const files=page.getByRole('table',{name:'文件列表'})
   const file = name=>files.getByText(name,{exact:true})
@@ -264,6 +278,15 @@ try {
   }
   await page.evaluate(()=>mock.extraFiles=['配置新表.csv'])
   await file('配置新表.csv').waitFor({timeout:6500})
+  await page.evaluate(()=>mock.extraFiles=Array.from({length:115},(_,i)=>`批次${i}.md`))
+  await click('刷新文件列表')
+  await button('下一页').waitFor()
+  assert.equal(await files.locator('tbody tr').count(),50)
+  await click('下一页')
+  await page.getByText('2 / 3',{exact:true}).waitFor()
+  await query.fill('批次114')
+  await file('批次114.md').waitFor()
+  assert.equal(await files.locator('tbody tr').count(),1)
   await click('返回知识库')
   await button('打开站点').waitFor()
   await button('文件列表').last().click()

@@ -78,8 +78,10 @@ public static class LocalFiles
         return root;
     }
 
-    public static IReadOnlyList<FileEntry> List(Source source, string[] ignore, string relative, string query)
+    public static IReadOnlyList<FileEntry> List(Source source, string[] ignore, string relative, string query,
+        CancellationToken cancellation = default, bool sorted = true)
     {
+        cancellation.ThrowIfCancellationRequested();
         string root = Root(source, out bool folder);
         query = query.Trim();
         bool Matches(string name) => name.Contains(query, StringComparison.OrdinalIgnoreCase);
@@ -95,11 +97,13 @@ public static class LocalFiles
         pending.Push(start);
         while (pending.TryPop(out string? current))
         {
+            cancellation.ThrowIfCancellationRequested();
             try
             {
                 CheckAbsolute(current);
                 foreach (var item in new DirectoryInfo(current).EnumerateFileSystemInfos())
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     if (!Valid(item.Name) || item.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
                     string path = Path.GetRelativePath(root, item.FullName).Replace('\\', '/');
                     if (Catalog.IsIgnored(path, ignore)) continue;
@@ -117,6 +121,7 @@ public static class LocalFiles
                 // Inaccessible or removed subtrees must not hide results from sibling directories.
             }
         }
+        if (!sorted) return results;
         return results.OrderByDescending(item => item.Folder)
             .ThenBy(item => item.Path, StringComparer.OrdinalIgnoreCase).ToArray();
     }

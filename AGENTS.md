@@ -13,6 +13,7 @@
 | 语义索引和下载 | `src/Ai/AiService.cs` | `BgeModel.cs`、`ModelDownload.cs`、`Settings.cs` |
 | 安装、升级 | `installer/Zhiyu.iss` | `src/App/Updates.cs`、`.github/workflows/` |
 | 文件工具和编辑窗口 | `web/manager/FileBrowser.vue`、`web/editor` | `src/App/FileTools.cs`、`EditorWindow.cs`、`src/Files` |
+| 混合节点、往返和定位 | `web/editor/hybrid.js`、`nodes.js`、`position.js` | `src/Files/EditorImages.cs`、`web/editor/media.js` |
 | Word、Excel、纯文本 | `src/Content/OfficePackage.cs`、`Word.cs`、`Workbook.cs` | `web/site/Workbook.vue`、`PlainText.vue`、`src/Ai/Rows.cs` |
 
 ## 本地开发
@@ -25,6 +26,7 @@ Windows x64、PowerShell 7.3+、Node 24、.NET 10 SDK、Edge 和 WebView2。仓�
 
 - 同一个源可被多库引用。删库、重建索引、关闭服务都不能写原文。工具通过库内 ID 查当前快照，禁止按模型传入的任意路径读盘。
 - 局域网问答随库受 `LanAi` 控制，服务端固定默认模型。编辑只用单文件本机桥，勿把系统打开和保存动作映射成 HTTP 或 AI 工具。网络切换不能打断本机阅读。
+- 编辑器只预览已绑定本地目录内的授权图片。保持未修改块的源码和换行，预览失败仍能取回原文。改动定位逻辑时，用屏外旧光标、折行和媒体异步加载检查双向位置。
 - `%LOCALAPPDATA%\BGD\Zhiyu` 属于用户。用自动生成的隔离目录做测试。私有配置、真实文档、模型权重和带密钥的请求都不能进入日志、测试样例或 Git。
 - `BGD-Zhiyu` 文件名、应用标识和更新包命名被旧客户端依赖。修改品牌时保持这些兼容字段，迁移测试覆盖已关闭 AI 的旧库及桌面图标选择。
 

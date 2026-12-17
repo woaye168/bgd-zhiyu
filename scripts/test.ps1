@@ -9,7 +9,11 @@ try {
     }
     if ($Scope -in 'All','Reader') { node web/site/smoke.mjs }
     if ($Scope -in 'All','Manager') { node web/manager/smoke.mjs }
-    if ($Scope -in 'All','Editor') { node web/editor/smoke.mjs }
+    if ($Scope -in 'All','Editor') {
+        node web/editor/smoke.mjs
+        node web/editor/hybrid-test.mjs
+        node web/editor/position-test.mjs
+    }
     if ($Scope -in 'All','Files') {
         dotnet run --project tests/Content -c Release
         dotnet run --project tests/Files -c Release

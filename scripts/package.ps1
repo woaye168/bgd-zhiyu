@@ -1,7 +1,7 @@
-param([string]$Version = '0.1.0', [switch]$NoArchive, [string]$IsccPath = $env:ISCC)
+param([string]$Version = '0.4.1', [switch]$NoArchive, [string]$IsccPath = $env:ISCC)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric version, e.g. 0.1.0' }
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric version, e.g. 0.4.1' }
 Set-Location (Join-Path $PSScriptRoot '..')
 $out = Join-Path $PWD "artifacts/$Version/win-x64"
 if (Test-Path -LiteralPath $out) {

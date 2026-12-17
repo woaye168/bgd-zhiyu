@@ -55,6 +55,46 @@ try
     var outside = fixture.CreateSubdirectory("outside").FullName;
     var external = Path.Combine(outside, "hidden.md");
     File.WriteAllText(external, "private");
+    const string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const string dataUrl = "data:image/png;base64," + png;
+    var photo = Write("图片/图 #1.PNG");
+    File.WriteAllBytes(photo, Convert.FromBase64String(png));
+    File.Copy(photo, InRoot("sub/preview.png"));
+    File.Copy(photo, InRoot("ignored/skip.png"));
+    File.Copy(photo, InRoot("sub/secret/skip.png"));
+    File.Copy(photo, Path.Combine(outside, "outside.png"));
+    string Image(string link) => EditorImages.Read(source, ignore, doc, link);
+    Check(Image("../图片/图%20%231.PNG?v=2#test") == dataUrl, "image URL decoding and parent resolution");
+    Check(Image(@"..\图片\图 %231.PNG") == dataUrl, "image Windows slashes");
+    Check(EditorImages.Read(source, ignore, "sub/角色.MD", "./preview.png") == dataUrl, "relative Markdown source path");
+    using (var exclusive = File.Open(photo, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        Reject<IOException>(() => Image("../图片/图%20%231.PNG"), "read releases image handle and reports locked image");
+    Reject<UnauthorizedAccessException>(() => EditorImages.Read(single, ignore, doc, "preview.png"), "single Markdown source cannot grant images");
+    Reject<UnauthorizedAccessException>(() => EditorImages.Read(source with {Enabled=false}, ignore, doc, "preview.png"), "disabled image source");
+    Reject<UnauthorizedAccessException>(() => EditorImages.Read(source, ignore, external, "outside.png"), "unbound Markdown source");
+    Reject<UnauthorizedAccessException>(() => EditorImages.Read(source, ignore, "sub/secret/角色.md", "../preview.png"), "ignored Markdown source");
+    Reject<UnauthorizedAccessException>(() => EditorImages.Read(source, ignore, "参数.csv", "sub/preview.png"), "non-Markdown source");
+    foreach (var link in new[] { "../../outside/outside.png", "%2e%2e/%2e%2e/outside/outside.png", "https://example.org/a.png",
+        "//remote/a.png", @"\\remote\file.png", "data:image/png;base64,ABC", "file:///image.png", "../ignored/skip.png", "secret/skip.png",
+        photo, "preview.png:stream.png", "preview.png%00", "../.git/hidden.png", "/absolute.png", "" })
+        Reject<UnauthorizedAccessException>(() => Image(link), "denied image path: " + link);
+    Write("sub/fake.png", "<svg />");
+    File.Copy(photo, InRoot("sub/wrong.jpg"));
+    Reject<InvalidDataException>(() => Image("fake.png"), "invalid image signature");
+    Reject<InvalidDataException>(() => Image("wrong.jpg"), "wrong image type");
+    Reject<InvalidDataException>(() => Image("../角色.txt"), "reject arbitrary text");
+    Reject<InvalidDataException>(() => Image("vector.svg"), "SVG not supported");
+    Reject<FileNotFoundException>(() => Image("missing.png"), "missing image");
+    var symlink = InRoot("sub/shortcut.png");
+    try { File.CreateSymbolicLink(symlink, photo); }
+    catch (IOException e) when (OperatingSystem.IsWindows() && (e.HResult & 0xffff) == 1314) // ERROR_PRIVILEGE_NOT_HELD
+    {
+        Console.WriteLine("File symlink creation unavailable. Junction checks still run.");
+    }
+    if (File.Exists(symlink))
+        Reject<UnauthorizedAccessException>(() => Image("shortcut.png"), "symbolic link to file inside the folder");
+    using (var large = File.Create(InRoot("sub/large.png"))) large.SetLength(10 * 1024 * 1024 + 1);
+    Reject<InvalidDataException>(() => Image("large.png"), "image size limit");
     var junction = InRoot("linked");
     if (OperatingSystem.IsWindows())
     {
@@ -70,6 +110,8 @@ try
         Reject<UnauthorizedAccessException>(() => LocalFiles.Resolve(source with { Path=InRoot("linked/hidden.md") }, [], ""), "junction ancestor");
         Check(LocalFiles.List(source, ignore, "", "hidden").Count == 0, "no linked subtree search");
         Reject<UnauthorizedAccessException>(() => new MarkdownFile(InRoot("linked/hidden.md")).Read(), "direct junction access");
+        Reject<UnauthorizedAccessException>(() => Image("../linked/outside.png"), "cannot open image through a junction");
+        Reject<UnauthorizedAccessException>(() => Image("../linked/../sub/preview.png"), "junction before parent traversal");
     }
     finally { Directory.Delete(junction); }
     Check(File.ReadAllText(external) == "private", "junction target intact");
@@ -138,6 +180,6 @@ try
         catch (FileConflictException) { return 0; }
     })));
     Check(saves.Sum() == 1, "one concurrent writer succeeds");
-    Console.WriteLine($"LocalFiles and MarkdownFile: {checks} checks passed");
+    Console.WriteLine($"LocalFiles, MarkdownFile and EditorImages: {checks} checks passed");
 }
 finally { fixture.Delete(recursive:true); }

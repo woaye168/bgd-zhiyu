@@ -18,7 +18,7 @@ try {
     urls.push(url.host)
     const file=output.find(f=>f.fileName===url.pathname.slice(1))
     if (!file || url.host!=='editor.invalid') return route.abort()
-    const mime={html:'text/html',js:'text/javascript',css:'text/css'}[file.fileName.split('.').at(-1)]
+    const mime={html:'text/html',js:'text/javascript',css:'text/css',woff2:'font/woff2',woff:'font/woff',ttf:'font/ttf'}[file.fileName.split('.').at(-1)]
     return route.fulfill({contentType:mime,body:file.code??file.source})
   })
   await page.addInitScript(()=>{
@@ -29,6 +29,7 @@ try {
     mock.change=(text,readOnly=false)=>{Object.assign(doc,{text,readOnly,version:String(Number(doc.version)+1)}); post({type:'changed'})}
     bridge.postMessage=({id,action,data})=>{
       if (action==='read') return post({id,error:mock.readError,result:doc})
+      if (action==='image') return post({id,result:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='})
       if (action!=='save') throw Error('Unknown operation')
       if (mock.saveError) return post({id,error:mock.saveError})
       if (mock.nextConflict) { mock.nextConflict=false; doc.version=String(Number(doc.version)+1); doc.text='第二次外部修改' }
@@ -44,7 +45,7 @@ try {
   const button=name=>page.getByRole('button',{name,exact:true})
   const click=name=>button(name).click()
   const change=(text,readOnly=false)=>page.evaluate(([t,r])=>mock.change(t,r),[text,readOnly])
-  const source=page.locator('textarea'), rich=page.locator('.tiptap')
+  const source=page.locator('textarea[aria-label="Markdown 源码"]'), rich=page.locator('.tiptap')
   const get=()=>page.evaluate(()=>mock)
   const dirty=()=>page.evaluate(()=>window.zhiyuDirty)
   const save=()=>page.keyboard.press('Control+s')
@@ -153,15 +154,27 @@ try {
     '::: warning\n警告\n:::', '![相对路径](./images/sunset.png)', 'HTML <b>原文</b>'
   ]) {
     await change(text)
+    await rich.waitFor()
+    await click('源码')
     await source.waitFor()
     assert.equal(await source.inputValue(),text)
     await click('所见即所得')
-    assert.equal(await source.inputValue(),text)
+    await rich.waitFor()
+    assert.equal(await dirty(),false)
     await save()
   }
   assert.equal(await page.evaluate(()=>!!window.evil),false)
   assert.equal((await get()).writes.length,0)
+  await change('# 标题\n\n![示例](assets/test.png)\n\n- [ ] 待办\n\n---\n\n结束\n')
+  await rich.locator('img').waitFor()
+  await rich.locator('input[type="checkbox"]').click()
+  await save()
+  assert.equal((await get()).doc.text,'# 标题\n\n![示例](assets/test.png)\n\n- [x] 待办\n\n---\n\n结束\n')
+  await change('# 标题\n\n段落\n\n---\n\n结束\n')
+  await rich.waitFor()
   await change('```mermaid\ngraph LR\nA-->B\n```\n\n星澜')
+  await rich.locator('.hybrid-node[data-kind=mermaid] svg').waitFor({timeout:12000})
+  await click('源码')
   await source.focus()
   await source.evaluate(el=>el.setSelectionRange(el.value.length-2,el.value.length))
   await click('加粗')

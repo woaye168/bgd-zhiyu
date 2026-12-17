@@ -5,10 +5,13 @@ import { AlertTriangle, Check, CodeXml, FilePenLine, LockKeyhole, Save, X } from
 import { request } from '../manager/bridge.js'
 import { compareLines, ending, lf, sourceReason, visualDocument } from './markdown.js'
 import Toolbar from './Toolbar.vue'
+import { capture, restore, gutter, jumpToLine } from './position.js'
 
 const base = shallowRef(null), external = shallowRef(null), editor = shallowRef(null)
 const draft = ref(''), error = ref(''), hint = ref(''), notice = ref(''), saving = ref(false)
 const area = ref(), source = ref(), compare = ref(), showing = ref(false)
+const goto = ref(), line = ref(1), lineField = ref()
+const lineCount = computed(()=>draft.value.split('\n').length)
 const dirty = computed(() => !!base.value && draft.value !== lf(base.value.text))
 const readOnly = computed(() => !!(external.value || base.value)?.readOnly)
 const wordCount = computed(() => draft.value.replace(/\s/g,'').length.toLocaleString('zh-CN'))
@@ -17,6 +20,37 @@ let requestId = 0, pendingChange = false, notifyTimer
 
 watch(dirty, value => window.zhiyuDirty=value, {immediate:true,flush:'sync'})
 watch(readOnly, value => editor.value?.setEditable(!value,false))
+watch(source, (el,old,onCleanup)=>{ if(el) onCleanup(gutter(el)) },{flush:'post'})
+
+function viewport() { return {editor:editor.value,area:area.value,source:source.value,text:draft.value} }
+let modeGeneration=0
+async function returnTo(position) {
+  const generation=++modeGeneration
+  await nextTick()
+  if (generation===modeGeneration && position && area.value) restore(position,viewport())
+}
+function switchMode(toVisual) {
+  if (toVisual===!!editor.value) return
+  const position=capture(viewport())
+  if (toVisual) visual()
+  else raw()
+  returnTo(position)
+}
+function showLine() {
+  if(!base.value || document.querySelector('dialog[open]')) return
+  line.value=source.value ? draft.value.slice(0,source.value.selectionStart).split('\n').length : 1
+  goto.value.showModal()
+  lineField.value.select()
+}
+async function navigateLine() {
+  const target=Number(line.value)
+  if(!Number.isInteger(target) || target<1) return
+  goto.value.close()
+  ++modeGeneration
+  if(editor.value) raw()
+  await nextTick()
+  if(source.value) jumpToLine(source.value,target)
+}
 
 function message(text) {
   notice.value = text
@@ -40,7 +74,7 @@ function raw() {
 
 function load(doc, reload=false) {
   const keepVisual = !base.value || !!editor.value || !!hint.value
-  const top = editor.value ? area.value?.scrollTop : source.value?.scrollTop
+  const position = base.value ? capture(viewport()) : null
   raw()
   base.value = doc
   external.value = null
@@ -48,10 +82,7 @@ function load(doc, reload=false) {
   error.value = ''
   hint.value = ''
   if (keepVisual) visual()
-  nextTick(() => {
-    const scroll = editor.value ? area.value : source.value
-    if (scroll) scroll.scrollTop = top || 0
-  })
+  returnTo(position)
   if (reload) message('已加载磁盘上的最新版本')
 }
 
@@ -114,6 +145,11 @@ async function save(overwrite=false) {
 }
 
 function shortcut(e) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='g' && !e.isComposing) {
+    e.preventDefault()
+    showLine()
+    return
+  }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='s') {
     e.preventDefault()
     if (!document.querySelector('dialog[open]') && !e.isComposing) save()
@@ -138,9 +174,9 @@ onUnmounted(() => {
     <span class="brand"><FilePenLine :size="18"/></span>
     <strong class="filename" :title="base?.name">{{base?.name || '知屿编辑器'}}</strong>
     <span v-if="dirty" class="dot" title="尚未保存"></span>
-    <div class="switch" v-if="base">
-      <button :class="{active:editor}" @click="!editor && visual()"><FilePenLine/>所见即所得</button>
-      <button :class="{active:!editor}" @click="raw"><CodeXml/>源码</button>
+    <div class="switch" v-if="base" @mousedown.prevent>
+      <button :class="{active:editor}" @click="switchMode(true)"><FilePenLine/>所见即所得</button>
+      <button :class="{active:!editor}" @click="switchMode(false)"><CodeXml/>源码</button>
     </div>
     <button class="primary" :disabled="!dirty || saving || readOnly" @click="save()" title="保存 (Ctrl+S)"><Save/>{{saving?'保存中…':'保存'}}</button>
   </header>
@@ -157,8 +193,15 @@ onUnmounted(() => {
   <footer v-if="base">
     <span>{{readOnly?'只读':dirty?'已修改':'已保存'}}</span><span>{{wordCount}} 字符</span>
     <span class="toast" role="status" v-if="notice"><Check/>{{notice}}</span>
-    <span class="spacer"></span><span>Markdown</span><span>Ctrl + S 保存</span>
+    <span class="spacer"></span><button class="goto" title="跳转到源码行 (Ctrl+G)" @click="showLine">Ctrl + G 跳行</button><span>Ctrl + S 保存</span>
   </footer>
+  <dialog ref="goto" class="jump-dialog" aria-label="跳转到源码行">
+    <form @submit.prevent="navigateLine">
+      <div class="dialog-title"><strong>跳转到源码行</strong><button type="button" aria-label="关闭" @click="goto.close()"><X/></button></div>
+      <label>行号（1 – {{lineCount}}）<input id="goto-line" ref="lineField" v-model="line" type="number" min="1" :max="lineCount" required autofocus/></label>
+      <div class="actions"><button type="button" @click="goto.close()">取消</button><button class="primary">跳转</button></div>
+    </form>
+  </dialog>
   <dialog class="conflict" ref="compare" @close="showing=false" aria-label="文件冲突">
     <div class="dialog-title"><strong>文件已发生变化</strong><button aria-label="关闭" @click="compare.close()"><X/></button></div>
     <p>重新加载将放弃当前修改。仍然覆盖将用当前内容替换磁盘版本。</p>

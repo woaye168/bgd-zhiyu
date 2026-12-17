@@ -5,7 +5,9 @@ if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true") return 2;
 var folder = AppContext.BaseDirectory;
 var app = Assembly.Load(File.ReadAllBytes(Path.Combine(folder, "Zhiyu.dll")));
 var version = app.GetName().Version!;
-if (version.ToString(3) != "0.3.2") throw new InvalidOperationException("Expected a clean v0.3.2 installation");
+var baseline = Environment.GetEnvironmentVariable("BASE_VERSION") ?? "0.4.0";
+var target = Environment.GetEnvironmentVariable("TARGET_VERSION") ?? "0.4.1";
+if (version.ToString(3) != baseline) throw new InvalidOperationException($"Expected a clean v{baseline} installation");
 var type = app.GetType("Zhiyu.Updates", true)!;
 bool exitRequested = false;
 var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BGD", "Zhiyu");
@@ -18,7 +20,8 @@ async Task<object> Invoke(string name) {
 }
 var info = await Invoke("CheckAsync");
 if ((string?)info.GetType().GetProperty("State")!.GetValue(info) != "available") return 3;
-File.WriteAllText(Path.Combine(folder, "expected-version.txt"), (string)info.GetType().GetProperty("Version")!.GetValue(info)!);
+var offered = (string)info.GetType().GetProperty("Version")!.GetValue(info)!;
+if (offered != target) throw new InvalidOperationException($"Expected v{target}, but updater offered v{offered}");
 using var mutex = new Mutex(false, "Local\\BGD.Zhiyu.Desktop");
 await Invoke("InstallAsync");
 return exitRequested ? 0 : 4;

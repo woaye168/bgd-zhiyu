@@ -69,4 +69,4 @@ jobs:
           sha256sum -c "$file.sha256"
           gh release create "$GITHUB_REF_NAME" "$file" "$file.sha256" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "知屿 $GITHUB_REF_NAME" --generate-notes \
-            --notes 'Windows x64 · 新增 TXT、XLSX、DOCX 阅读及文档工作台。升级后已开启局域网访问和 AI 的库默认向局域网开放星澜，访客使用主机的模型额度。仅在可信网络开启，点局域网访问旁的齿轮可单独关闭。'
+            --notes 'Windows x64 · 支持 Markdown 混合编辑、待办勾选、本地图片、公式和 Mermaid 预览。切换源码与可视化模式时保持阅读位置，Ctrl+G 可跳到源码行。文件列表改用后台扫描和分页。升级保留原有配置。'

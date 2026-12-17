@@ -1,0 +1,13 @@
+main:has(> textarea.zh-source) { position:relative; overflow:hidden }
+main.zh-correcting { overflow-anchor:none }
+main > textarea.zh-source { padding-left:calc(var(--zh-gutter, 48px) + 16px); overflow-y:scroll }
+.zh-gutter {
+  position:absolute; left:0; top:0; bottom:0; overflow:hidden; width:var(--zh-gutter,48px);
+  color:#898b9a; background:#f8f8fb; border-right:1px solid #ececf1; pointer-events:none;
+  font:12px Consolas,monospace; font-variant-numeric:tabular-nums; user-select:none;
+}
+.zh-gutter span { position:absolute; right:10px; line-height:inherit }
+.zh-gutter .current { color:#5047d3; font-weight:bold }
+.zh-mirror { position:fixed; top:0; left:0; visibility:hidden; pointer-events:none; margin:0; padding:0; border:none; contain:layout style paint; box-sizing:content-box }
+.zh-locate { position:fixed; z-index:4; pointer-events:none; border-radius:4px; border-left:3px solid #7363ee; background:#8773ff22; animation:zh-position 1.2s ease-out forwards }
+@keyframes zh-position { 0%,35% { opacity:1 } 100% { opacity:0 } }

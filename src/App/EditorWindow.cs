@@ -4,7 +4,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace Zhiyu;
 
-// This window can read and save one file. Its bridge receives no paths or shell verbs.
+// One editable Markdown file. Preview requests use a separate read-only image grant.
 internal sealed class EditorWindow : Form
 {
     private const string Url="https://editor.invalid/editor/index.html";
@@ -12,15 +12,17 @@ internal sealed class EditorWindow : Form
     private readonly MarkdownFile file;
     private readonly string path;
     private readonly Action saved;
+    private readonly Func<string,Task<string>> image;
     private readonly System.Windows.Forms.Timer poll = new() { Interval=1600 };
     private readonly SemaphoreSlim gate = new(1);
     private string? version;
     private bool busy, checking, confirmed;
 
-    public EditorWindow(CoreWebView2Environment env,string path,Action saved)
+    public EditorWindow(CoreWebView2Environment env,string path,Func<string,Task<string>> image,Action saved)
     {
         this.path=path;
         this.saved=saved;
+        this.image=image;
         file=new MarkdownFile(path);
         Text=$"{Path.GetFileName(path)} · 知屿编辑器";
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -96,6 +98,14 @@ internal sealed class EditorWindow : Form
         if (!msg.TryGetProperty("id",out var id)) return;
         object? result=null;
         string? error=null;
+        if (msg.GetProperty("action").GetString()=="image") {
+            try {
+                var uri=msg.GetProperty("data").GetProperty("path").GetString();
+                result=await image(uri ?? "");
+            } catch (Exception) { error="未找到图片或当前文档源未授权读取"; }
+            if (!IsDisposed) view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {id,result,error}, Store.Json));
+            return;
+        }
         await gate.WaitAsync();
         try {
             if (IsDisposed || confirmed) return;

@@ -11,28 +11,17 @@ const props = defineProps({library:Object,source:Object})
 const emit = defineEmits(['back','notify','started'])
 const path = ref(''), query = ref(''), filter = ref(''), selected = ref(null)
 const single = ref(false), loading = ref(false), error = ref(''), acting = ref(false)
-const entries = shallowRef([]), limit = ref(200)
+const entries = shallowRef([]), page = ref(0), total = ref(0), pageSize = ref(50)
 const sort = ref('name'), reverse = ref(false), menu = shallowRef(null), popup = ref()
 const formats = {md:FileCode2, csv:Sheet, txt:File, xlsx:FileSpreadsheet, docx:FileText}
 const columns = [['name','名称'],['modified','修改时间'],['size','大小']]
-const collator = new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'})
-const date = new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+const date = value => value ? value.slice(0,16).replaceAll('-','/').replace('T',' ') : '—'
 const extension = item => item.name.split('.').pop().toLowerCase()
 const crumbs = computed(() => {
   const parts = path.value.split('/').filter(Boolean)
   return [ {name:props.source.name,path:''}, ...parts.map((part,i)=>({name:part,path:parts.slice(0,i+1).join('/')})) ]
 })
-const visible = computed(() => {
-  const items = entries.value.filter(item => item.folder || (Object.hasOwn(formats,extension(item)) && (!filter.value || extension(item)===filter.value)))
-  const direction = reverse.value ? -1 : 1
-  return items.sort((a,b)=>{
-    if (a.folder !== b.folder) return a.folder ? -1 : 1
-    let delta = 0
-    if (sort.value==='modified') delta = Date.parse(a.modified) - Date.parse(b.modified)
-    if (sort.value==='size') delta = a.size - b.size
-    return (delta || collator.compare(a.name,b.name) || collator.compare(a.path,b.path))*direction
-  })
-})
+const pages = computed(()=>Math.ceil(total.value/pageSize.value))
 const menuItems = computed(() => {
   const item = menu.value?.entry
   if (!item) return []
@@ -67,21 +56,26 @@ function payload(relative) {
 }
 
 let timer, polling, token = 0
-async function load(quiet = false) {
+async function load(refresh = 'scan', requested = page.value) {
   clearTimeout(timer)
   const current = ++token
   loading.value = true
   try {
-    const result = await request('files',{...payload(path.value),query:query.value.trim()})
+    const result = await request('files',{...payload(path.value),query:query.value.trim(),refresh,page:requested,
+      filter:filter.value,sort:sort.value,reverse:reverse.value})
     if (current !== token) return
+    error.value = ''
+    if (result.unchanged) return
     entries.value = result.entries
     single.value = result.single
-    error.value = ''
-    if (!quiet) limit.value = 200
+    total.value = result.total
+    page.value = result.page
+    pageSize.value = result.pageSize
   } catch (e) {
     if (current !== token) return
     error.value = e.message
     entries.value = []
+    total.value = 0
   } finally {
     if (current === token) loading.value = false
   }
@@ -92,14 +86,15 @@ watch([path,query], ([folder,text],[prior])=>{
   menu.value = null
   selected.value = null
   entries.value = []
+  total.value = page.value = 0
   error.value = ''
   loading.value = true
   if (text && folder===prior) timer = setTimeout(load,220)
   else load()
 })
-watch(filter,()=>{limit.value=200; selected.value=null})
+watch([filter,sort,reverse],()=>{selected.value=null; load('view',0)})
 function autoRefresh() {
-  if (props.library.autoRefresh && !document.hidden && !loading.value && !acting.value && !menu.value) load(true)
+  if (props.library.autoRefresh && !document.hidden && !loading.value && !acting.value && !menu.value && !error.value) load('poll')
 }
 onMounted(()=>{
   load()
@@ -111,6 +106,7 @@ onMounted(()=>{
 })
 onUnmounted(()=>{
   token++
+  request('cancelFiles').catch(()=>{})
   clearInterval(polling)
   clearTimeout(timer)
   document.removeEventListener('pointerdown',outside)
@@ -164,7 +160,7 @@ async function act(verb,entry) {
     <header class="row">
       <button class="icon" title="返回知识库" aria-label="返回知识库" @click="emit('back')"><ArrowLeft/></button>
       <h1 class="truncate" :title="source.name">{{source.name}}</h1>
-      <span class="count">{{visible.length}}</span>
+      <span class="count">{{total}}</span>
       <div class="row end icons">
         <button class="icon" title="刷新文件列表" aria-label="刷新文件列表" :disabled="loading" @click="load()"><RefreshCw :class="{spin:loading&&!entries.length}"/></button>
         <button class="icon" title="打开文件夹" aria-label="打开文件夹" :disabled="acting" @click="act('folder')"><FolderOpen/></button>
@@ -183,6 +179,11 @@ async function act(verb,entry) {
         <option value="">全部类型</option>
         <option v-for="(_,ext) in formats" :key="ext" :value="ext">{{ext.toUpperCase()}}</option>
       </select>
+      <template v-if="pages>1">
+        <button class="flat" :disabled="!page || loading" @click="load('view',page-1)">上一页</button>
+        <span>{{page+1}} / {{pages}}</span>
+        <button class="flat" :disabled="page+1>=pages || loading" @click="load('view',page+1)">下一页</button>
+      </template>
     </div>
     <div v-if="error" class="error row" role="alert"><span class="grow">{{error}}</span><button @click="load()">重试</button></div>
     <div v-else class="box">
@@ -194,7 +195,7 @@ async function act(verb,entry) {
           <th class="actions" aria-label="文件操作"></th>
         </tr></thead>
         <tbody>
-          <tr v-for="entry in visible.slice(0,limit)" :key="entry.path" :class="{chosen:selected===entry.path}" tabindex="0"
+          <tr v-for="entry in entries" :key="entry.path" :class="{chosen:selected===entry.path}" tabindex="0"
               @click="selected=entry.path" @dblclick="act('auto',entry)" @keydown.enter.self.prevent="act('auto',entry)"
               @contextmenu.prevent="showMenu(entry,$event)" @keydown.shift.f10.prevent="showMenu(entry,$event)">
             <td><div class="row">
@@ -204,14 +205,13 @@ async function act(verb,entry) {
                 <small v-if="query.trim() && entry.path.includes('/')" class="truncate">{{entry.path.slice(0,entry.path.lastIndexOf('/'))}}</small>
               </div>
             </div></td>
-            <td>{{entry.modified ? date.format(new Date(entry.modified)) : '—'}}</td>
+            <td>{{date(entry.modified)}}</td>
             <td>{{entry.folder?'—':size(entry.size)}}</td>
             <td><button class="icon" title="更多操作" :aria-label="entry.name+' 的操作'" aria-haspopup="menu" :disabled="acting" @dblclick.stop @click.stop="showMenu(entry,$event)"><Ellipsis/></button></td>
           </tr>
         </tbody>
       </table>
-      <p v-if="!visible.length" class="empty-list">{{loading?'正在读取…':query.trim() || filter?'没有匹配的文件':'此处暂无可浏览的文档'}}</p>
-      <button v-if="visible.length>limit" class="flat more" @click="limit+=200">显示更多（{{limit}} / {{visible.length}}）</button>
+      <p v-if="!entries.length" class="empty-list">{{loading?'正在读取…':query.trim() || filter?'没有匹配的文件':'此处暂无可浏览的文档'}}</p>
     </div>
     <div v-if="menu" class="file-menu" ref="popup" role="menu" aria-label="文件操作" @contextmenu.prevent
          @keydown.down.prevent="moveMenu(1)" @keydown.up.prevent="moveMenu(-1)">
@@ -256,5 +256,6 @@ tbody tr:focus-visible { outline-offset:-2px }
 .file-menu button { width:100%; justify-content:flex-start; padding:7px 10px; gap:10px; color:inherit }
 .file-menu button svg { color:var(--muted); width:16px }
 .empty-list { text-align:center; color:var(--muted); padding:38px 12px }
-.more { width:100%; color:var(--accent) }
+.toolbar { flex-wrap:wrap }
+.toolbar .search { min-width:150px }
 </style>

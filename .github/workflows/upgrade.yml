@@ -4,7 +4,7 @@ on:
     inputs:
       fixture:
         type: boolean
-        description: Verify local installer changes over v0.3.2 before publication
+        description: Verify a local v0.4.1 installer over v0.4.0 before publication
         default: false
 permissions:
   contents: read
@@ -18,6 +18,8 @@ jobs:
         desktop: [true, false]
     env:
       DESKTOP_SHORTCUT: ${{ matrix.desktop }}
+      BASE_VERSION: '0.4.0'
+      TARGET_VERSION: '0.4.1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -25,16 +27,18 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: 10.0.x
-      - name: Install previously released v0.3.2 on a clean runner
+      - name: Install previously released v0.4.0 on a clean runner
         shell: pwsh
         run: |
-          $name = 'BGD-Zhiyu-v0.3.2-win-x64-Setup.exe'
-          Invoke-WebRequest "https://github.com/woaye168/bgd-zhiyu/releases/download/v0.3.2/$name" -OutFile $name
-          if ((Get-FileHash $name).Hash -ne 'e4bce1a860fe3a2e0203e8a32bd90106978a41316c0a3035aac6bc6eb5d46d89') { throw 'Old installer checksum failed' }
+          $name = "BGD-Zhiyu-v$env:BASE_VERSION-win-x64-Setup.exe"
+          Invoke-WebRequest "https://github.com/woaye168/bgd-zhiyu/releases/download/v$env:BASE_VERSION/$name" -OutFile $name
+          if ((Get-FileHash $name).Hash -ne '89efc9570feef5382709b14671e92a70a35fab737596872c178211053f9b6b31') { throw 'Old installer checksum failed' }
           $desktop = [bool]::Parse($env:DESKTOP_SHORTCUT)
           $task = if ($desktop) { '/TASKS=desktopicon' } else { '/TASKS=!desktopicon' }
           $process = Start-Process "./$name" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART $task" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw 'Installation failed' }
+          $installed = (Get-Item "$env:LOCALAPPDATA\Programs\BGD-Zhiyu\Zhiyu.exe").VersionInfo.FileVersion
+          if (([version]$installed).ToString(3) -ne $env:BASE_VERSION) { throw "Unexpected baseline $installed" }
           if (!(Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Programs')) '知屿.lnk'))) { throw 'Legacy Start menu shortcut missing' }
           if ((Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) '知屿.lnk')) -ne $desktop) { throw 'Legacy desktop selection incorrect' }
           $runtime = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
@@ -45,13 +49,17 @@ jobs:
             Write-Host "WebView runtime install result $($wv.ExitCode)"
           }
           Get-Item "$runtime\*\msedgewebview2.exe" | Select-Object FullName,Length
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: inputs.fixture
+        with:
+          node-version: 24
       - name: Build a migration fixture if requested
         if: inputs.fixture
         shell: pwsh
         run: |
-          $app = "$env:LOCALAPPDATA\Programs\BGD-Zhiyu"
           npm ci --no-audit --no-fund
-          ./scripts/package.ps1 -Version 0.4.0
+          if ($LASTEXITCODE) { throw 'Dependency installation failed' }
+          ./scripts/package.ps1 -Version $env:TARGET_VERSION
       - name: Run the installed client's updater and verify automatic restart
         shell: pwsh
         run: |
@@ -60,15 +68,14 @@ jobs:
           $libs = Join-Path $config.FullName 'libraries.json'
           Set-Content -LiteralPath $libs -Value '[{"id":"6a369b0bf910442499062be2ed80bbfa","name":"迁移测试","port":31333,"ai":false}]'
           $hash = (Get-FileHash $libs).Hash
+          $expected = [version]$env:TARGET_VERSION
           if ('${{ inputs.fixture }}' -eq 'true') {
-            $expected = [version]'0.4.0'
-            Start-Process './artifacts/BGD-Zhiyu-v0.4.0-win-x64-Setup.exe' -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /UPGRADE=1'
+            Start-Process "./artifacts/BGD-Zhiyu-v$env:TARGET_VERSION-win-x64-Setup.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /UPGRADE=1 /DIR=`"$app`""
           } else {
             dotnet build tests/Upgrade -c Release -o $app
             if ($LASTEXITCODE) { throw 'Upgrade harness build failed' }
             dotnet "$app\Upgrade.dll"
             if ($LASTEXITCODE) { throw 'Update failed' }
-            $expected = [version]([IO.File]::ReadAllText("$app\expected-version.txt"))
           }
           $deadline = (Get-Date).AddMinutes(2)
           do {
@@ -97,7 +104,7 @@ jobs:
             $new = "$folder\知屿.lnk"
             $required = $location -eq 'Programs' -or $desktop
             if ((Test-Path -LiteralPath $new) -ne $required) { throw "Incorrect shortcut selection in $folder" }
-            if ($required -and $s.TargetPath -ne "$app\Zhiyu.exe") { throw "Wrong shortcut target in $folder" }
+            if ($required -and ($s.TargetPath -ne "$app\Zhiyu.exe" -or $s.WorkingDirectory -ne $app -or $s.Arguments)) { throw "Wrong shortcut target, working directory or arguments in $folder" }
           }
           Write-Host "Confirmed restart into $version, unchanged profile, uninstall entry, and migrated shortcuts (desktop=$desktop)"
       - name: Report test runner state
