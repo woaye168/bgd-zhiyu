@@ -13,6 +13,11 @@ internal sealed class Updates(string root, Version installed, Action exit) : IDi
     private readonly CancellationTokenSource shutdown = new();
     private Release? candidate;
     public Status Current { get; private set; } = new("idle", "尚未检查更新");
+    internal Func<Task<bool>> ConfirmExit { get; init; } = () => Task.FromResult(true);
+    internal HttpClient Client { get; init; } = GitHub;
+    internal Action<ProcessStartInfo> StartInstaller { get; init; } = setup => {
+        using var process = Process.Start(setup) ?? throw new IOException("无法启动安装向导");
+    };
 
     internal static Release? ParseRelease(string json, Version installed)
     {
@@ -41,7 +46,7 @@ internal sealed class Updates(string root, Version installed, Action exit) : IDi
     private async Task Download(Release release, string installer, CancellationToken ct)
     {
         var url = $"https://github.com/{Repo}/releases/download/{release.Tag}/{release.FileName}";
-        using var response = await GitHub.GetAsync(url,HttpCompletionOption.ResponseHeadersRead,ct);
+        using var response = await Client.GetAsync(url,HttpCompletionOption.ResponseHeadersRead,ct);
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
         await using var output = new FileStream(installer,FileMode.CreateNew,FileAccess.Write,FileShare.None,131072,true);
@@ -63,16 +68,15 @@ internal sealed class Updates(string root, Version installed, Action exit) : IDi
         try {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(40));
-            var json = await GitHub.GetStringAsync($"https://api.github.com/repos/{Repo}/releases/latest",timeout.Token);
+            var json = await Client.GetStringAsync($"https://api.github.com/repos/{Repo}/releases/latest",timeout.Token);
             candidate = ParseRelease(json,installed);
             Current = candidate == null ? new("latest","当前已是最新版本",installed.ToString(3))
                 : new("available", $"发现新版 {candidate.Tag}",candidate.Tag[1..]);
         } catch (Exception ex) { ReportFailure(ex); }
     }
 
-    internal static async Task Verify(string path, Release release, CancellationToken ct)
+    private static async Task Verify(FileStream stream, Release release, CancellationToken ct)
     {
-        await using var stream = File.OpenRead(path);
         if (stream.Length != release.Size || !Convert.ToHexString(await SHA256.HashDataAsync(stream,ct))
             .Equals(release.Digest,StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("安装包校验失败，已取消安装，请重新检查更新");
@@ -81,6 +85,7 @@ internal sealed class Updates(string root, Version installed, Action exit) : IDi
     public async Task InstallAsync()
     {
         if (Current.State != "available" || candidate is not { } release) return;
+        var available = Current;
         Current = new("downloading",$"正在下载并校验 {release.Tag}…",release.Tag[1..]);
         try {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
@@ -89,13 +94,17 @@ internal sealed class Updates(string root, Version installed, Action exit) : IDi
             var installer = Path.Combine(dir,release.FileName);
             await Download(release,installer,timeout.Token);
             Current = Current with { Message = "正在校验安装包…" };
-            await Verify(installer,release,timeout.Token);
+            // Keep the verified file read-locked across the potentially long user prompt.
+            using var verified = File.OpenRead(installer);
+            await Verify(verified,release,timeout.Token);
+            timeout.Token.ThrowIfCancellationRequested();
+            if (!await ConfirmExit()) { Current = available; return; }
             timeout.Token.ThrowIfCancellationRequested();
             var setup = new ProcessStartInfo(installer) { UseShellExecute = false, WorkingDirectory = dir };
             foreach (var arg in new[]{"/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/UPGRADE=1",
                        "/DIR="+Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory),"/LOG="+Path.Combine(dir,"upgrade.log")})
                 setup.ArgumentList.Add(arg);
-            using var process = Process.Start(setup) ?? throw new IOException("无法启动安装向导");
+            StartInstaller(setup);
             exit();
         } catch (Exception ex) { ReportFailure(ex); }
     }

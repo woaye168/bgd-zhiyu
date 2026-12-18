@@ -1,6 +1,9 @@
 using System.IO.Enumeration;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+
+[assembly: InternalsVisibleTo("ContentTests")]
 
 namespace Zhiyu;
 
@@ -20,14 +23,36 @@ public sealed partial class Catalog : IDisposable
     private sealed record Snapshot(Dictionary<string, Entry> Entries, IReadOnlyList<Doc> Docs,
         string HomeId, string Revision, string Status);
 
+    private sealed record Part(Dictionary<string, Entry> Entries, int Errors, bool Offline);
+
+    // 一个来源最多保留一次进行中的网络读取。系统的同步文件调用可能等到 SMB 超时才返回。
+    private sealed class Slot(Source source)
+    {
+        public Source Source { get; } = source;
+        public Part? Result;
+        public Task<Part>? Pending;
+        public int Failures, RetryIn;
+
+        public bool Retrying => Failures > 0 && Failures <= RetryTicks.Length;
+        public bool Due(bool autoRefresh) => Retrying ? --RetryIn <= 0 : autoRefresh;
+    }
+
+    // 每轮 3 秒，连续失败后约在第 15、30、60、120、300 秒重试。显式刷新可随时重新开始。
+    private static readonly int[] RetryTicks = [5, 5, 10, 20, 60];
+    private static readonly SemaphoreSlim NetworkScans = new(4);
+    internal TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(3);
+    internal Func<string, FileAttributes> Attributes { get; init; } = File.GetAttributes;
+
     private volatile Snapshot _snapshot = new([], [], "", "", "等待扫描");
     private readonly Source[] _sources;
+    private readonly Slot[] _slots;
     private readonly string _home;
     private readonly string[] _ignore;
     private readonly SemaphoreSlim _gate = new(1);
     private readonly CancellationTokenSource _stop = new();
     private readonly CancellationToken _lifetime;
     private volatile bool _autoRefresh;
+    private volatile bool _recovering;
     private int _started;
     private int _disposed;
 
@@ -41,10 +66,32 @@ public sealed partial class Catalog : IDisposable
     public Catalog(IReadOnlyList<Source> sources, string home, string[] ignore, bool autoRefresh)
     {
         _sources = sources.Where(s => s.Enabled).ToArray();
-        _home = home;
+        _home = CanonicalPath(home);
         _ignore = NormalizePatterns(ignore);
+        var slots = _sources.Select(s => new Slot(s)).ToList();
+        // 普通来源已覆盖的首页沿用原文档的 ID 和图片权限，不再单独读取（尤其是网络盘）。
+        if (!string.IsNullOrWhiteSpace(_home) && !_sources.Any(s => CoversHome(s.Path)))
+            slots.Add(new(new("__home", "首页", _home)));
+        _slots = slots.ToArray();
         _autoRefresh = autoRefresh;
         _lifetime = _stop.Token;
+    }
+
+    // Compare both paths using the same separators and dot-segment rules as FileInfo.FullName.
+    private static string CanonicalPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) return path;
+        try { return Path.GetFullPath(path); }
+        catch (Exception ex) when (IsFileError(ex)) { return path; }
+    }
+
+    private bool CoversHome(string path)
+    {
+        path = CanonicalPath(path);
+        if (_home.Equals(path, StringComparison.OrdinalIgnoreCase)) return !IsIgnored(Path.GetFileName(path), _ignore);
+        var root = Path.TrimEndingDirectorySeparator(path);
+        if (!Path.EndsInDirectorySeparator(root)) root += Path.DirectorySeparatorChar;
+        return _home.StartsWith(root, StringComparison.OrdinalIgnoreCase) && !IsIgnored(_home[root.Length..], _ignore);
     }
 
     public async Task RefreshAsync(bool force, CancellationToken ct)
@@ -55,14 +102,14 @@ public sealed partial class Catalog : IDisposable
 
     public bool AutoRefresh { get => _autoRefresh; set => _autoRefresh = value; }
 
-    private async Task<bool> RefreshCoreAsync(bool force, CancellationToken ct)
+    private async Task<bool> RefreshCoreAsync(bool force, CancellationToken ct, bool background = false)
     {
         using var link = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime);
         await _gate.WaitAsync(link.Token).ConfigureAwait(false);
         try
         {
             var before = _snapshot;
-            var after = await Task.Run(() => Scan(before, force, link.Token), link.Token).ConfigureAwait(false);
+            var after = await Task.Run(() => ScanAsync(before, force, background, link.Token), link.Token).ConfigureAwait(false);
             link.Token.ThrowIfCancellationRequested();
             _snapshot = after;
             return before.Revision != after.Revision;
@@ -76,9 +123,9 @@ public sealed partial class Catalog : IDisposable
         {
             while (!_lifetime.IsCancellationRequested)
             {
-                await Task.Delay(TimeSpan.FromSeconds(3), _lifetime).ConfigureAwait(false);
-                if (!_autoRefresh) continue;
-                if (await RefreshCoreAsync(false, _lifetime).ConfigureAwait(false) && !_lifetime.IsCancellationRequested)
+                await Task.Delay(PollInterval, _lifetime).ConfigureAwait(false);
+                if (!_autoRefresh && !_recovering) continue;
+                if (await RefreshCoreAsync(false, _lifetime, background: true).ConfigureAwait(false) && !_lifetime.IsCancellationRequested)
                     Changed?.Invoke();
             }
         }
@@ -135,7 +182,63 @@ public sealed partial class Catalog : IDisposable
         return false;
     }
 
-    private Snapshot Scan(Snapshot before, bool force, CancellationToken ct)
+    private static bool IsNetworkPath(string path)
+    {
+        if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal)) return true;
+        if (!OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(path)) return false;
+        try { return new DriveInfo(Path.GetPathRoot(path)!).DriveType is DriveType.Network or DriveType.NoRootDirectory or DriveType.Unknown; }
+        catch (Exception ex) when (IsFileError(ex)) { return true; }
+    }
+
+    private async Task<Part> ScanNetworkAsync(Source source, Part? previous, bool force, Task<Part>? superseded)
+    {
+        // 强制重建不接收上次尚未完成的结果，也不对同一共享路径发起重叠读取。
+        if (superseded != null) await superseded.WaitAsync(_lifetime).ConfigureAwait(false);
+        await NetworkScans.WaitAsync(_lifetime).ConfigureAwait(false);
+        try { return await Task.Run(() => ScanSource(source, previous, force, _lifetime), _lifetime).ConfigureAwait(false); }
+        finally { NetworkScans.Release(); }
+    }
+
+    private async Task<Snapshot> ScanAsync(Snapshot before, bool force, bool background, CancellationToken ct)
+    {
+        bool changed = false;
+        void Take(Slot slot, Part result)
+        {
+            slot.Result = result;
+            slot.Failures = result.Offline ? slot.Failures + 1 : 0;
+            if (slot.Retrying) slot.RetryIn = RetryTicks[slot.Failures - 1];
+            changed = true;
+        }
+
+        List<Task<Part>> started = [];
+        foreach (var slot in _slots)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (slot.Pending != null && !force) continue;
+            if (!background) slot.Failures = 0;
+            else if (!slot.Due(_autoRefresh)) continue;
+
+            if (slot.Pending != null || IsNetworkPath(slot.Source.Path))
+                started.Add(slot.Pending = ScanNetworkAsync(slot.Source, slot.Result, force, slot.Pending));
+            else Take(slot, ScanSource(slot.Source, slot.Result, force, ct));
+        }
+        // 共享一次很短的等待预算，不逐个等待断线盘。未完成的结果由后续轮询接收。
+        if (started.Count > 0)
+        {
+            try { await Task.WhenAll(started).WaitAsync(TimeSpan.FromMilliseconds(200), ct).ConfigureAwait(false); }
+            catch (TimeoutException) { }
+        }
+        foreach (var slot in _slots)
+        {
+            if (slot.Pending is not { IsCompleted: true } completed) continue;
+            slot.Pending = null;
+            Take(slot, await completed.ConfigureAwait(false));
+        }
+        _recovering = _slots.Any(s => s.Pending != null || s.Retrying);
+        return changed || !background ? Merge(before, force) : before;
+    }
+
+    private Part ScanSource(Source source, Part? previous, bool force, CancellationToken ct)
     {
         Dictionary<string, Entry> next = [];
         int errors = 0;
@@ -153,7 +256,7 @@ public sealed partial class Catalog : IDisposable
                 if ((file.Attributes & FileAttributes.ReparsePoint) != 0) return;
                 var size = file.Length;
                 var modified = file.LastWriteTimeUtc;
-                if (!force && before.Entries.TryGetValue(id, out var cached) && cached.Size == size &&
+                if (!force && previous?.Entries.TryGetValue(id, out var cached) == true && cached.Size == size &&
                     cached.Modified == modified && cached.FullPath == file.FullName)
                 {
                     next[id] = cached;
@@ -185,7 +288,7 @@ public sealed partial class Catalog : IDisposable
                 {
                     // 文件被外部程序独占时保留可见入口。时间戳可能不变，下一轮仍要重试。
                     const string error = "暂时无法读取，文件可能被独占或无访问权限。关闭占用程序后请刷新。";
-                    if (before.Entries.TryGetValue(id, out var failed) && failed.Document.Error == error)
+                    if (previous?.Entries.TryGetValue(id, out var failed) == true && failed.Document.Error == error)
                     {
                         next[id] = failed;
                         return;
@@ -205,17 +308,22 @@ public sealed partial class Catalog : IDisposable
             catch (Exception ex) when (IsFileError(ex)) { errors++; }
         }
 
+        bool offline = false;
         void AddSource(string id, string path)
         {
             try
             {
                 if (!Path.IsPathFullyQualified(path)) { errors++; return; }
                 var full = Path.GetFullPath(path);
-                var attr = File.GetAttributes(full);
+                var attr = Attributes(full);
+                ct.ThrowIfCancellationRequested();
                 if ((attr & FileAttributes.ReparsePoint) != 0) { errors++; return; }
+                if (id == "__home" && ((attr & FileAttributes.Directory) != 0 || !full.EndsWith(".md", StringComparison.OrdinalIgnoreCase)))
+                { errors++; return; }
                 if ((attr & FileAttributes.Directory) == 0)
                 {
                     AddFile(id, null, new FileInfo(full), Path.GetFileName(full));
+                    offline = errors > 0 || next.Values.Any(entry => entry.Size == -1);
                     return;
                 }
 
@@ -236,32 +344,35 @@ public sealed partial class Catalog : IDisposable
                             else if (item is FileInfo file) AddFile(id, full, file, relative);
                         }
                     }
-                    catch (Exception ex) when (IsFileError(ex)) { errors++; }
+                    catch (Exception ex) when (IsFileError(ex))
+                    {
+                        errors++;
+                        if (Path.TrimEndingDirectorySeparator(dir.FullName) == Path.TrimEndingDirectorySeparator(full)) offline = true;
+                    }
                 }
             }
-            catch (Exception ex) when (IsFileError(ex)) { errors++; }
+            catch (Exception ex) when (IsFileError(ex)) { errors++; offline = true; }
         }
 
-        foreach (var source in _sources) AddSource(source.Id, source.Path);
+        AddSource(source.Id, source.Path);
+        return new(next, errors, offline);
+    }
+
+    private Snapshot Merge(Snapshot before, bool force)
+    {
+        Dictionary<string, Entry> next = [];
+        int errors = 0;
+        foreach (var slot in _slots)
+        {
+            if (slot.Result is not { } part) { errors++; continue; }
+            errors += part.Errors;
+            foreach (var pair in part.Entries) next[pair.Key] = pair.Value;
+        }
         string homeId = "";
         if (!string.IsNullOrWhiteSpace(_home))
         {
-            try
-            {
-                if (Path.IsPathFullyQualified(_home) && _home.EndsWith(".md", StringComparison.OrdinalIgnoreCase) && File.Exists(_home))
-                {
-                    var full = Path.GetFullPath(_home);
-                    var entry = next.Values.FirstOrDefault(e => e.FullPath.Equals(full, StringComparison.OrdinalIgnoreCase));
-                    if (entry is null)
-                    {
-                        AddFile("__home", null, new FileInfo(full), Path.GetFileName(full));
-                        entry = next.Values.FirstOrDefault(e => e.FullPath.Equals(full, StringComparison.OrdinalIgnoreCase));
-                    }
-                    homeId = entry?.Document.Id ?? "";
-                }
-                if (homeId.Length == 0) errors++;
-            }
-            catch (Exception ex) when (IsFileError(ex)) { errors++; }
+            homeId = next.Values.FirstOrDefault(e => e.FullPath.Equals(_home, StringComparison.OrdinalIgnoreCase))?.Document.Id ?? "";
+            if (homeId.Length == 0 && errors == 0) errors++;
         }
 
         int failed = next.Values.Count(e => e.Document.Error.Length > 0);

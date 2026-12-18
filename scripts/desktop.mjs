@@ -1,7 +1,7 @@
 import { chromium } from 'playwright-core'
 import { spawn } from 'node:child_process'
 import { join, resolve } from 'node:path'
-import { readFile, writeFile, copyFile } from 'node:fs/promises'
+import { readFile, writeFile, copyFile, mkdir, rmdir } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -185,6 +185,19 @@ try {
   await page.locator('.ask').waitFor()
   await action('应用设置')
   await ui.screenshot({path:join(profile,'settings.png')})
+  const closeMode = ui.getByLabel('关闭主窗口时',{exact:true})
+  const login = ui.getByLabel('登录 Windows 时',{exact:true})
+  const restore = ui.getByRole('switch',{name:'启动知屿时恢复上次运行的站点'})
+  assert.equal(await closeMode.inputValue(),'false')
+  assert.equal(await login.inputValue(),'off')
+  assert.equal(await restore.isChecked(),false)
+  await closeMode.selectOption('true')
+  await login.selectOption('background') // --preview never touches the real Run key.
+  await restore.click()
+  await ui.waitForFunction(()=>document.querySelector('.startup input')?.checked)
+  assert.equal(await login.inputValue(),'background')
+  const running = async()=>JSON.parse(await readFile(join(profile,'preferences.json'),'utf8')).running
+  assert.deepEqual(await running(),[libs[0].id])
   await action('AI 配置')
   await action('刷新模型')
   await ui.locator('#model-id').fill('test-b')
@@ -220,6 +233,7 @@ try {
   await ui.locator('nav button').nth(1).click()
   await action('启动站点')
   await ui.getByText('打开站点').waitFor()
+  assert.deepEqual(await running(),libs.map(lib=>lib.id))
   await ui.locator('nav button').first().click()
   await action('文件列表')
   const openEditor=context.waitForEvent('page',{timeout:15000})
@@ -253,14 +267,40 @@ try {
   await visual.waitForFunction(()=>document.hasFocus(),null,{polling:150,timeout:8000})
   assert.equal(context.pages().length,count)
   await action('返回知识库')
-  await action('停止')
+  // Block only the atomic preferences write. Stop must still work; the next restart
+  // has the same intended IDs as memory and must repair the stale file on disk.
+  const blocked = join(profile,'preferences.json.new')
+  await mkdir(blocked)
+  try {
+    await action('停止')
+    await ui.locator('.toast').filter({hasText:'恢复记录保存失败'}).waitFor()
+    await ui.getByRole('button',{name:'启动站点',exact:true}).waitFor()
+    assert.deepEqual(await running(),libs.map(lib=>lib.id))
+    assert.equal((await libInfo()).id,libs[0].id)
+    await action('关闭提示')
+  } finally { await rmdir(blocked) }
   await ui.locator('nav button').first().click()
   console.log('Visual save, shared library refresh and one-window-per-path passed')
   console.log('Office samples, private content filtering, image and line anchors passed')
   console.log('AI enabled live, model discovery, default selection and streaming passed')
   await action('重启')
+  await ui.locator('.controls button:enabled').first().waitFor()
+  assert.deepEqual(await running(),[libs[0].id])
   await action('停止')
   await ui.getByRole('button', {name:'启动站点',exact:true}).waitFor()
+  assert.deepEqual(await running(),[])
+  await mkdir(blocked)
+  try {
+    await action('启动站点')
+    await ui.locator('.toast').filter({hasText:'恢复记录保存失败'}).waitFor()
+    await ui.getByText('打开站点').waitFor()
+    assert.equal((await libInfo()).id,libs[0].id)
+    assert.deepEqual(await running(),[])
+  } finally { await rmdir(blocked) }
+  await action('重启')
+  await ui.locator('.controls button:enabled').first().waitFor()
+  assert.deepEqual(await running(),[libs[0].id])
+  console.log('Running intent: failed writes do not block stop/start, same-state retries persist the latest intent')
   console.log('Desktop, reader, CSV, Mermaid, section jump, auto-refresh and lifecycle passed')
 } finally {
   api.close()

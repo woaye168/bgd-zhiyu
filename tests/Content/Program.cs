@@ -90,6 +90,103 @@ try
     }
     await catalog.RefreshAsync(false, default);
     Check(Get("large.xlsx").Sheets![0].Rows.Length == 20_000 && Anchor("ITEM_20000") == "x-0-20000", "20,000-row workbook and last-row search");
+
+    var local = new Source("local", "本地", PathFor("readme.md"));
+    var missing = new Source("late", "稍后连接", PathFor("late.md"));
+    var folder = new Source("folder", "首页目录", PathFor("folder"));
+    Directory.CreateDirectory(folder.Path);
+    var page = Path.Combine(folder.Path, "index.md");
+    File.WriteAllText(page, "# 目录首页");
+    int reads = 0;
+    using (var grouped = new Catalog([folder], Path.Combine(folder.Path, ".", "index.md"), [], false) {
+        Attributes = path => { reads++; return File.GetAttributes(path); }
+    })
+    {
+        await grouped.RefreshAsync(false, default);
+        Check(reads == 1 && grouped.Docs.Single().Id == grouped.HomeId && grouped.Docs.Single().SourceId == folder.Id,
+            "directory home reuses its source entry");
+    }
+    using (var separate = new Catalog([folder], page, ["index.md"], false))
+    {
+        await separate.RefreshAsync(false, default);
+        Check(separate.Docs.Single().SourceId == "__home" && separate.Docs.Single().Id == separate.HomeId,
+            "explicit home outside the indexed files remains a single-file binding");
+    }
+    using (var partial = new Catalog([missing, local], local.Path, [], false) { PollInterval = TimeSpan.FromMilliseconds(20) })
+    {
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        partial.Changed += () => recovered.TrySetResult();
+        await partial.RefreshAsync(false, default);
+        var available = partial.Docs.Single();
+        Check(available.SourceId == local.Id && available.Id == partial.HomeId && partial.Status.Contains("无法读取"),
+            "missing source leaves local docs and home available");
+        File.AppendAllText(local.Path, "\n不应自动刷新此文件");
+        File.WriteAllText(missing.Path, "# 重新连接");
+        await recovered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(partial.Docs is [{ Title: "重新连接" }, var retained] && ReferenceEquals(retained, available) &&
+            !partial.Status.Contains("无法读取"), "delayed retry restores only the missing source while auto refresh is off");
+    }
+
+    int attempts = 0;
+    var exhausted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using (var offline = new Catalog([missing], missing.Path, [], false) {
+        PollInterval = TimeSpan.FromMilliseconds(2),
+        Attributes = path => {
+            int count = Interlocked.Increment(ref attempts);
+            if (count == 6) exhausted.TrySetResult();
+            if (count <= 6) throw new DirectoryNotFoundException();
+            return File.GetAttributes(path);
+        }
+    })
+    {
+        var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        offline.Changed += () => restored.TrySetResult();
+        await offline.RefreshAsync(false, default);
+        await exhausted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+        await Task.Delay(200);
+        Check(attempts == 6 && offline.Docs.Count == 0, "offline source stops after five retries and does not probe the home twice");
+        offline.AutoRefresh = true;
+        await restored.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(offline.Docs.Single().Id == offline.HomeId, "normal refresh can recover after the limited retries");
+    }
+
+    // 模拟阻塞的共享盘：只在测试回调内等待，永不访问真实网络。
+    using var release = new ManualResetEventSlim();
+    var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var rebuilt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var slow = new Source("slow", "共享盘", "//test.invalid/share/slow.md");
+    int probes = 0;
+    using (var mixed = new Catalog([slow, local], slow.Path, [], false) {
+        PollInterval = TimeSpan.FromMilliseconds(10),
+        Attributes = path => {
+            if (path == local.Path) return File.GetAttributes(path);
+            if (Interlocked.Increment(ref probes) == 1) {
+                blocked.TrySetResult();
+                release.Wait(TimeSpan.FromSeconds(5));
+            } else { rebuilt.TrySetResult(); return FileAttributes.ReparsePoint; }
+            throw new IOException("offline");
+        }
+    })
+    {
+        try
+        {
+            await mixed.RefreshAsync(false, default).WaitAsync(TimeSpan.FromSeconds(2));
+            await blocked.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            await mixed.RefreshAsync(true, default).WaitAsync(TimeSpan.FromSeconds(2));
+            Check(!release.IsSet && probes == 1 && mixed.Docs.Single().SourceId == local.Id,
+                "blocked network probe does not block local docs or spawn duplicate reads");
+        }
+        finally { release.Set(); }
+        await rebuilt.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Check(probes == 2, "force rebuild runs after an in-flight network scan");
+    }
+    int stopped = 0;
+    using (var leaving = new Catalog([missing], "", [], false) {
+        PollInterval = TimeSpan.FromMilliseconds(20),
+        Attributes = path => { Interlocked.Increment(ref stopped); throw new IOException("offline"); }
+    }) await leaving.RefreshAsync(false, default);
+    await Task.Delay(200);
+    Check(stopped == 1, "disposing the catalog cancels delayed retries");
     Console.WriteLine("PASS Content");
 }
 finally

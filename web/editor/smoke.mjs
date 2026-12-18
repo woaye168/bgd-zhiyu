@@ -28,6 +28,7 @@ try {
     function post(data) {bridge.dispatchEvent(new MessageEvent('message',{data:JSON.parse(JSON.stringify(data))}))}
     mock.change=(text,readOnly=false)=>{Object.assign(doc,{text,readOnly,version:String(Number(doc.version)+1)}); post({type:'changed'})}
     bridge.postMessage=({id,action,data})=>{
+      if (action==='dirty') { mock.dirty=data.value; return post({id}) }
       if (action==='read') return post({id,error:mock.readError,result:doc})
       if (action==='image') return post({id,result:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='})
       if (action!=='save') throw Error('Unknown operation')
@@ -47,7 +48,10 @@ try {
   const change=(text,readOnly=false)=>page.evaluate(([t,r])=>mock.change(t,r),[text,readOnly])
   const source=page.locator('textarea[aria-label="Markdown 源码"]'), rich=page.locator('.tiptap')
   const get=()=>page.evaluate(()=>mock)
-  const dirty=()=>page.evaluate(()=>window.zhiyuDirty)
+  const dirty=()=>page.evaluate(()=>{
+    if (mock.dirty!==window.zhiyuDirty) throw Error('宿主未同步未保存状态')
+    return window.zhiyuDirty
+  })
   const save=()=>page.keyboard.press('Control+s')
   await page.goto('https://editor.invalid/editor/index.html')
   await rich.waitFor()

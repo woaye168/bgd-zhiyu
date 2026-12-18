@@ -35,6 +35,7 @@ try {
             if ($process.ExitCode) { throw "Smoke test failed. Inspect $run/error.log" }
             $options = if ($RealLan) { '--real-lan' }
             node scripts/desktop.mjs $app $testProfile @options
+            & ./scripts/lifecycle.ps1 $app $testProfile
             $state = 'success'
         } finally {
             node scripts/artifacts.mjs finish $run $state $owner

@@ -23,9 +23,9 @@ try {
     let listener
     const data = window.mock = {
       config:{baseUrl:'https://example.org/v1',hasKey:false,models:[],defaultModel:'',embeddingDir:'',rerankerDir:''},
-      list:{version:'1.0.0',libraries:['设计资料','游戏配置'].map((name,i) => ({
+      list:{version:'1.0.0',preferences:{closeToTray:false,login:'off',restoreSites:false},libraries:['设计资料','游戏配置'].map((name,i) => ({
         id:String(i+1), name, sources:i===0?[]:[{id:'a',name:'开发',path:'D:/docs',enabled:true},{id:'b',name:'配置',path:'D:/table.xlsx',enabled:true}], running:i===0, ai:false, lan:false, port:31001+i,
-        autoRefresh:true, aiSummary:'星澜已就绪',aiStatus:'索引状态详情',preferredAdapter:'', urls:[`http://127.0.0.1:${31001+i}/`],
+        autoPort:i===0, autoRefresh:true, aiSummary:'星澜已就绪',aiStatus:'索引状态详情',preferredAdapter:'', urls:[`http://127.0.0.1:${31001+i}/`],
         adapters:[{id:'a',name:'以太网',address:'10.0.0.1'},{id:'b',name:'Wi-Fi',address:'10.0.0.2'}]
       }))},
       progress:{busy:false}, update:{state:'checking',message:'正在检查'}, calls:[]
@@ -39,6 +39,10 @@ try {
         let result, error
         switch(action) {
           case 'list': result=data.list; break
+          case 'preference':
+            if (data.failPreference) error='模拟应用设置保存失败'
+            else data.list.preferences[payload.field]=payload.value
+            break
           case 'files': {
             const single = payload.sourceId==='b'
             const files = single ? ['table.xlsx'] : ['版本.md','世界观/版本说明.TXT','开发.docx','设计.csv','材料.xlsx','图片.png',...(data.extraFiles||[])]
@@ -59,6 +63,7 @@ try {
           case 'fileAction':
             if(payload.verb==='read') data.list.libraries.find(lib=>lib.id===payload.id).running=true
             break
+          case 'dirty': break
           case 'aiGet': result=data.config; break
           case 'aiModels': result=['first','second']; break
           case 'aiProbe':
@@ -71,7 +76,7 @@ try {
             break
           case 'save': {
             const original = data.list.libraries.find(l=>l.id===payload.id)
-            if (original) Object.assign(original,payload)
+            if (original) Object.assign(original,payload,{autoPort:!payload.port,port:payload.port||original.port})
             else data.list.libraries.push({...payload,id:'3',urls:[],adapters:[]})
             result = original?.id || '3'
             break
@@ -131,7 +136,13 @@ try {
   await toggle('自动刷新').uncheck()
   await click('编辑')
   assert.equal(await page.locator('dialog[open] .toggle-group').count(),0)
+  assert.equal(await page.getByLabel('端口').inputValue(),'')
   await click('保存更改')
+  const saved = await page.evaluate(()=>mock.calls.find(c=>c.action==='save').payload)
+  assert.equal(saved.port,0)
+  assert.equal('autoPort' in saved,false)
+  await click('关闭提示')
+  assert.match(await page.locator('.summary').textContent(),/端口 31001/)
   assert.equal(await toggle('自动刷新').isChecked(),false)
   assert.equal(await toggle('局域网访问').isChecked(),true)
   await click('局域网设置')
@@ -140,6 +151,58 @@ try {
   assert.equal(await page.getByLabel('首选网卡').inputValue(),'b')
   await page.keyboard.press('Escape')
   await click('应用设置')
+  const close = page.getByLabel('关闭主窗口时',{exact:true})
+  const login = page.getByLabel('登录 Windows 时',{exact:true})
+  const restore = toggle('启动知屿时恢复上次运行的站点')
+  async function checkMainPane() {
+    assert.ok(await page.locator('main').evaluate(el=>el.scrollWidth<=el.clientWidth &&
+      document.documentElement.scrollWidth<=innerWidth && (el.scrollHeight<=el.clientHeight ||
+        ['auto','scroll'].includes(getComputedStyle(el).overflowY))), '主区不应横向溢出，内容超高时应允许用户滚动')
+  }
+  async function checkSettingsLayout() {
+    await checkMainPane()
+    const sidebar = await page.locator('aside').boundingBox()
+    const main = page.locator('main')
+    assert.ok(await main.locator('.setting').evaluateAll(rows=>{
+      const separate = boxes => boxes.every((a,i)=>boxes.slice(0,i).every(b=>
+        a.left>=b.right || a.right<=b.left || a.top>=b.bottom || a.bottom<=b.top))
+      const bounds = rows.map(row=>row.getBoundingClientRect())
+      return separate(bounds) && rows.every((row,i)=>{
+        const children = [...row.children].map(child=>child.getBoundingClientRect())
+        return separate(children) && children.every(r=>r.width && r.height && r.top>=bounds[i].top &&
+          r.bottom<=bounds[i].bottom && r.left>=bounds[i].left && r.right<=bounds[i].right)
+      })
+    }), '设置项图标、说明和控件应完整显示且互不重叠')
+    assert.ok(await main.locator('.setting .grow, .setting small').evaluateAll(items=>
+      items.every(el=>el.clientHeight && el.scrollWidth<=el.clientWidth && el.scrollHeight<=el.clientHeight)), '设置文案不应截断')
+    // A short page may already fit. Otherwise its last action must be reachable in the main pane.
+    await button('GitHub').click({trial:true})
+    assert.deepEqual(await page.locator('aside').boundingBox(),sidebar)
+    await button('应用设置').click({trial:true})
+    for (const control of [close,login,restore]) await control.click({trial:true})
+  }
+  assert.equal(await close.inputValue(),'false')
+  assert.equal(await login.inputValue(),'off')
+  assert.equal(await restore.isChecked(),false)
+  await close.selectOption({label:'最小化到系统托盘'})
+  await page.getByText('关闭主窗口后，站点将继续在后台运行。').waitFor()
+  await login.selectOption({label:'启动知屿'})
+  await login.selectOption({label:'在后台启动知屿'})
+  await restore.check()
+  assert.equal(await page.locator('.startup .setting').count(),3)
+  await checkSettingsLayout()
+  assert.deepEqual(await page.evaluate(()=>mock.calls.filter(c=>c.action==='preference').map(c=>c.payload)),[
+    {field:'closeToTray',value:true}, {field:'login',value:'window'}, {field:'login',value:'background'}, {field:'restoreSites',value:true}
+  ])
+  assert.equal(await page.locator('.toast').count(),0)
+  await page.evaluate(()=>mock.failPreference=true)
+  await login.selectOption('off')
+  await page.getByText('模拟应用设置保存失败').waitFor()
+  assert.equal(await login.inputValue(),'background')
+  await restore.click()
+  assert.equal(await restore.isChecked(),true)
+  await page.evaluate(()=>mock.failPreference=false)
+  await click('关闭提示')
   await click('GitHub')
   await click('AGPL-3.0')
   assert.equal(await page.evaluate(()=>mock.calls.some(c=>c.action==='repository')),true)
@@ -161,6 +224,7 @@ try {
   assert.equal(await page.evaluate(()=>window.zhiyuDirty),false)
   await page.getByLabel('API Key').fill('test')
   assert.equal(await page.evaluate(()=>window.zhiyuDirty),true)
+  assert.deepEqual(await page.evaluate(()=>mock.calls.findLast(c=>c.action==='dirty').payload),{value:true})
   await click('刷新模型')
   await click('测试')
   await page.getByText('不支持工具调用').waitFor()
@@ -206,11 +270,17 @@ try {
   assert.equal(await page.evaluate(()=>mock.calls.filter(c=>c.action==='updateStatus').length),2)
   await page.setViewportSize({width:1100,height:750})
   await click('应用设置')
-  assert.equal(await page.locator('main').evaluate(el=>el.scrollHeight<=el.clientHeight),true)
+  assert.equal(await close.inputValue(),'true')
+  assert.equal(await login.inputValue(),'background')
+  assert.equal(await restore.isChecked(),true)
+  await checkSettingsLayout()
+  await page.setViewportSize({width:1100,height:1080})
+  await checkSettingsLayout()
+  await page.setViewportSize({width:1100,height:750})
   await click('AI 配置')
   assert.equal(await page.locator('[type=password]').inputValue(),'')
   assert.equal(await page.locator('.library-grid input').first().isChecked(),true)
-  assert.equal(await page.locator('main').evaluate(el=>el.scrollHeight<=el.clientHeight),true)
+  await checkMainPane()
   await click('密钥选项')
   await click('清除已存密钥')
   assert.equal(await page.locator('[type=password]').isDisabled(),true)
@@ -233,6 +303,10 @@ try {
   await click('放弃更改')
   await page.getByRole('heading',{name:'游戏配置'}).waitFor()
   assert.equal(await page.evaluate(()=>window.zhiyuDirty),false)
+  assert.deepEqual(await page.evaluate(()=>mock.calls.findLast(c=>c.action==='dirty').payload),{value:false})
+  await click('编辑')
+  assert.equal(await page.getByLabel('端口').inputValue(),'31002')
+  await click('取消')
   await button('启动站点').waitFor()
   await button('打开文件夹').first().click()
   await page.evaluate(()=>mock.pauseList=true)
@@ -322,9 +396,14 @@ try {
   await page.evaluate(()=>mock.update.message='正在下载 75%')
   await page.locator('.versions').getByText('正在下载 75%').waitFor()
   assert.equal(await page.evaluate(()=>mock.calls.filter(c=>c.action==='installUpdate').length),1)
+  // Cancelling the final exit prompt restores the same offer without another version check.
+  await page.evaluate(()=>mock.update={state:'available',message:'可升级',version:'v1.1.0'})
+  await click('发现新版本 v1.1.0')
+  await page.locator('.versions').getByText('正在下载 12%').waitFor()
+  assert.equal(await page.evaluate(()=>mock.calls.filter(c=>c.action==='installUpdate').length),2)
   await page.evaluate(()=>mock.update={state:'error',message:'下载失败，请重试'})
   await page.locator('.toast').getByText('下载失败，请重试').waitFor()
   assert.equal(await button('检查更新').isEnabled(),true)
   assert.deepEqual(errors,[])
-  console.log('Manager checks passed: LAN AI, five formats, source browsing, file actions, search, refresh, adapters, AI settings, updates')
+  console.log('Manager checks passed: startup preferences, automatic ports, LAN AI, five formats, source browsing, file actions, search, refresh, adapters, AI settings, updates')
 } finally { await browser.close() }

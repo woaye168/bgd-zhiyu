@@ -23,7 +23,11 @@ function snapshot(config) {
   return config && JSON.stringify({...config, enabledIds:[...config.enabledIds].sort()})
 }
 const dirty = computed(() => snapshot(form.value) !== snapshot(baseline.value))
-watch(dirty, value => { window.zhiyuDirty = value }, {immediate:true})
+function reportDirty(value) {
+  window.zhiyuDirty = value
+  request('dirty',{value}).catch(()=>{})
+}
+watch(dirty, reportDirty, {immediate:true})
 watch(() => [form.value?.baseUrl, form.value?.apiKey, form.value?.defaultModel, form.value?.clearKey], () => {
   feedback.value = ''
 }, {flush:'sync'})
@@ -43,7 +47,7 @@ function bytes(value) {
 }
 
 onMounted(load)
-onUnmounted(() => { closed = true; clearTimeout(timer); window.zhiyuDirty = false })
+onUnmounted(() => { closed = true; clearTimeout(timer); reportDirty(false) })
 
 async function perform(action, task) {
   if (busy.value) return

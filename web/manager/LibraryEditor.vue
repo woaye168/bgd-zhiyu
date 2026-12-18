@@ -14,7 +14,7 @@ const error = ref('')
 const original = props.library
 // Each dialog owns a draft. No references to polling results or runtime fields are saved.
 const name = ref(original?.name ?? '')
-const port = ref(original?.port || '')
+const port = ref(original?.autoPort ? '' : original?.port || '')
 const home = ref(original?.home ?? '')
 const ignore = ref((original?.ignore || []).join('\n'))
 let serial = 0

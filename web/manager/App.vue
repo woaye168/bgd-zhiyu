@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Archive, BookOpen, Check, CircleAlert, Copy, DatabaseBackup, ExternalLink, FileText,
-  Folder, FolderOpen, HardDrive, Library, Logs, Monitor, Network, Pencil, Play, Plus, Settings, ListTree,
+  Folder, FolderOpen, HardDrive, History, Library, Logs, Monitor, Network, PanelTop, Pencil, Play, Plus, Settings, ListTree,
   ChevronDown, ChevronRight, Github, RefreshCw, RotateCw, Scale, Settings2, Sparkles, Square, Trash2, Waves, X
 } from 'lucide-vue-next'
 import LibraryEditor from './LibraryEditor.vue'
@@ -18,6 +18,7 @@ const settings = [
   ['restore', DatabaseBackup, '恢复配置', '从备份中恢复知识库设置']
 ]
 const state = ref({ libraries: [], version: '' })
+const preferences = computed(() => state.value.preferences)
 const selected = ref('')
 const current = computed(() => state.value.libraries.find(lib => lib.id === selected.value))
 const fileSourceId = ref('')
@@ -105,6 +106,13 @@ function toggle(field, event) {
   if (field === 'preferredAdapter') input.value = current.value.preferredAdapter || ''
   else input.checked = current.value[field] ?? field==='lanAi'
   run('toggle', {id:current.value.id, field, value})
+}
+
+function setPreference(field, input) {
+  const key = input.type === 'checkbox' ? 'checked' : 'value'
+  const value = field === 'closeToTray' ? input.value === 'true' : input[key]
+  input[key] = preferences.value[field]
+  run('preference', {field, value})
 }
 
 async function readUpdate() {
@@ -214,6 +222,30 @@ function confirmed() {
       <FileBrowser v-else-if="fileSource" :library="current" :source="fileSource" @back="fileSourceId=''" @notify="notify" @started="refresh()" />
       <template v-else-if="isSettings">
         <h1>应用设置</h1>
+        <section v-if="preferences" class="startup">
+          <h2>启动与关闭</h2>
+          <div class="box">
+            <label class="setting row">
+              <PanelTop/><span class="grow">关闭主窗口时<small id="close-hint">{{ preferences.closeToTray ? '关闭主窗口后，站点将继续在后台运行。' : '退出知屿会停止所有正在运行的站点。' }}</small></span>
+              <select aria-label="关闭主窗口时" aria-describedby="close-hint" :value="preferences.closeToTray" :disabled="!!busy" @change="setPreference('closeToTray', $event.target)">
+                <option value="false">退出知屿</option>
+                <option value="true">最小化到系统托盘</option>
+              </select>
+            </label>
+            <label class="setting row">
+              <Monitor/><span class="grow">登录 Windows 时<small id="login-hint">选择是否自动启动知屿，以及是否显示主窗口。</small></span>
+              <select aria-label="登录 Windows 时" aria-describedby="login-hint" :value="preferences.login" :disabled="!!busy" @change="setPreference('login', $event.target)">
+                <option value="off">不启动</option>
+                <option value="window">启动知屿</option>
+                <option value="background">在后台启动知屿</option>
+              </select>
+            </label>
+            <label class="setting row">
+              <History/><span class="grow">启动知屿时恢复上次运行的站点<small id="restore-hint">手动停止后不再恢复。恢复失败的站点会在下次启动时重试。</small></span>
+              <input type="checkbox" role="switch" aria-label="启动知屿时恢复上次运行的站点" aria-describedby="restore-hint" :checked="preferences.restoreSites" :disabled="!!busy" @change="setPreference('restoreSites', $event.target)" />
+            </label>
+          </div>
+        </section>
         <section>
           <h2>智能服务</h2>
           <button class="setting row" aria-label="AI 配置" :disabled="!!busy || !initialized" @click="aiEditor=true">
@@ -374,7 +406,10 @@ function confirmed() {
 .address-heading { margin-bottom:9px }
 .address-heading label { font-size:13px; display:block; margin:5px }
 .address-heading small { display:block; margin:5px }
-.address-heading select { display:block; width:260px; margin:8px 0; font:inherit; font-weight:400; color:#41424b; border:1px solid #dcdde3; border-radius:6px; padding:6px; background:white }
+.address-heading select, .startup select { font:inherit; font-weight:400; color:#41424b; border:1px solid #dcdde3; border-radius:6px; padding:6px; background:white }
+.address-heading select { display:block; width:260px; margin:8px 0 }
+.startup .setting { line-height:20px }
+.startup select { width:152px; font-size:13px }
 .preferences { padding-block:26px 20px }
 .files-page { width:min(1040px,92%); padding-block:26px }
 .preferences section { margin-top:19px }

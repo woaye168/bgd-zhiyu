@@ -19,7 +19,10 @@ const wordCount = computed(() => draft.value.replace(/\s/g,'').length.toLocaleSt
 const changes = computed(() => showing.value && external.value ? compareLines(lf(external.value.text),draft.value) : [])
 let requestId = 0, pendingChange = false, notifyTimer
 
-watch(dirty, value => window.zhiyuDirty=value, {immediate:true,flush:'sync'})
+watch(dirty, value => {
+  window.zhiyuDirty=value
+  request('dirty',{value}).catch(()=>{})
+}, {immediate:true,flush:'sync'})
 watch(readOnly, value => editor.value?.setEditable(!value,false))
 watch(source, (el,old,onCleanup)=>{ if(el) onCleanup(gutter(el)) },{flush:'post'})
 

@@ -16,7 +16,8 @@ internal sealed class EditorWindow : Form
     private readonly System.Windows.Forms.Timer poll = new() { Interval=1600 };
     private readonly SemaphoreSlim gate = new(1);
     private string? version;
-    private bool busy, checking, confirmed;
+    private bool busy, checking, confirmed, dirty;
+    public bool HasUnsavedWork => busy || dirty;
 
     public EditorWindow(CoreWebView2Environment env,string path,Func<string,Task<string>> image,Action saved)
     {
@@ -51,6 +52,8 @@ internal sealed class EditorWindow : Form
         FormClosed += (_,_)=>poll.Dispose();
         FormClosing += async (_,e)=> {
             if (confirmed) return;
+            // WM_QUERYENDSESSION needs an immediate decision, not the normal asynchronous Close retry.
+            if (e.CloseReason == CloseReason.WindowsShutDown) { e.Cancel = HasUnsavedWork; return; }
             e.Cancel=true;
             if (!await CanCloseAsync()) return;
             await Task.Yield();
@@ -98,6 +101,11 @@ internal sealed class EditorWindow : Form
         if (!msg.TryGetProperty("id",out var id)) return;
         object? result=null;
         string? error=null;
+        if (msg.GetProperty("action").GetString()=="dirty") {
+            dirty=msg.GetProperty("data").GetProperty("value").GetBoolean();
+            view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new {id},Store.Json));
+            return;
+        }
         if (msg.GetProperty("action").GetString()=="image") {
             try {
                 var uri=msg.GetProperty("data").GetProperty("path").GetString();

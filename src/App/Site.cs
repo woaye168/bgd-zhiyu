@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -60,7 +61,7 @@ internal sealed class Site : IAsyncDisposable
         } catch { await app.DisposeAsync(); throw; }
     }
 
-    public async Task NetworkAsync(Adapter[] adapters)
+    public async Task NetworkAsync(Adapter[] adapters, bool starting = false)
     {
         var wanted = adapters.Where(a => library.Lan).OrderByDescending(a => a.Id == library.PreferredAdapter)
             .Select(a => a.Address).Distinct().ToArray();
@@ -70,7 +71,9 @@ internal sealed class Site : IAsyncDisposable
         List<string> failed = [];
         foreach (var address in wanted.Where(a => !listeners.ContainsKey(a))) {
             try { await ListenAsync(address); }
-            catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException) {
+            catch (Exception ex) when (ex is IOException or SocketException) {
+                // Only a cold start may move the port. Hot network changes must preserve local readers.
+                if (starting && PortOccupied(ex)) throw;
                 failed.Add(address);
                 store.Log($"局域网监听失败 {address} {ex.Message}");
             }
@@ -151,12 +154,45 @@ internal sealed class Site : IAsyncDisposable
         return Results.Json(new { offset=start,total=rows.Length,rows=rows.Skip(start).Take(take) });
     }
 
-    public async Task StartAsync()
+    private bool PortOccupied(Exception error)
     {
-        await Catalog.RefreshAsync(false, lifetime.Token);
-        await ListenAsync("127.0.0.1");
+        for (Exception? e = error; e != null; e = e.InnerException) {
+            if (e is Microsoft.AspNetCore.Connections.AddressInUseException ||
+                e is SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse }) return true;
+            // On Windows an exclusive listener can produce WSAEACCES instead of WSAEADDRINUSE.
+            if (e is SocketException { SocketErrorCode: SocketError.AccessDenied }) {
+                var endpoints = System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
+                return endpoints.Any(p => p.Port == library.Port && !listeners.ContainsKey(p.Address.ToString()));
+            }
+        }
+        return false;
+    }
+
+    public async Task StartAsync(CancellationToken ct = default)
+    {
+        await Catalog.RefreshAsync(false, ct);
+        var adapters = Adapter.Discover();
+        var reserved = store.Items.Select(x => x.Port).ToHashSet();
+        int original = library.Port;
+        for (int attempt = 0; ; attempt++) {
+            ct.ThrowIfCancellationRequested();
+            try {
+                await ListenAsync("127.0.0.1");
+                await NetworkAsync(adapters, starting:true);
+                break;
+            } catch (Exception ex) when (attempt < 8 && PortOccupied(ex)) {
+                await Task.WhenAll(listeners.Values.Select(StopListener));
+                listeners.Clear();
+                reserved.Add(library.Port);
+                library = library with { Port = library.AvailablePort(reserved) };
+            }
+        }
+        ct.ThrowIfCancellationRequested();
         if (library.Ai) ReloadAi();
-        await NetworkAsync(Adapter.Discover());
+        if (library.Port != original) {
+            store.Commit(store.Items.Select(x => x.Id == library.Id ? library : x).ToList());
+            store.Log($"站点 {library.Id} 端口占用，已调整 {original} → {library.Port}");
+        }
     }
 
     private void MapRoutes(WebApplication app, string address, bool local)

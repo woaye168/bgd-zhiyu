@@ -83,14 +83,42 @@ internal static class Smoke
                 Check((await http.GetStringAsync(url+"api/search?q=新增段落"))!="[]","重建索引失败");
             }
             Check((await http.GetAsync(second.Urls[0])).IsSuccessStatusCode,"站点独立停止失败");
-            await using var restart = new Site(saved[0],store);
-            await restart.StartAsync();
-            Check(restart.Urls[0] == url && File.Exists(csv),"端口复用或文档保留失败");
+            await using (var restart = new Site(saved[0],store)) {
+                await restart.StartAsync();
+                Check(restart.Urls[0] == url && File.Exists(csv),"端口复用或文档保留失败");
+            }
+            if (Adapter.TestLoopback) await TestGuestPort(store, saved[0], saved[1], http);
             return 0;
         } catch (Exception e) {
             File.WriteAllText(Path.Combine(directory,"error.log"),e.ToString());
             return 1;
         }
+    }
+
+    private static async Task TestGuestPort(Store store, Library first, Library second, HttpClient http)
+    {
+        // Local bind succeeds first; the guest address alone conflicts. Both must move together.
+        using var occupied = new System.Net.Sockets.TcpListener(IPAddress.Parse(Adapter.GuestLoopback), first.Port);
+        occupied.Start();
+        var manual = first with { AutoPort=false, Lan=true, LanAi=false, Ai=false };
+        store.Commit([manual,second]);
+        await using var site = new Site(manual,store);
+        await site.StartAsync();
+        var changed = new Store(store.Root).Items[0];
+        Check(!changed.AutoPort && changed.Port != first.Port && changed.Port != second.Port &&
+            site.Urls.Length == 2 && site.Urls.All(url => new Uri(url).Port == changed.Port), "本机和访客端口未一同变更");
+        Check(!changed.LanAi && !changed.Ai && changed.Lan && (await http.GetAsync(site.Urls[1]+"api/library")).IsSuccessStatusCode,
+            "端口切换改变了访问权限或站点不可用");
+        store.Commit([first,second]);
+    }
+
+    private sealed class UpdateStub(string release) : HttpMessageHandler
+    {
+        public string Payload = "abc";
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+                Content = new StringContent(request.RequestUri!.AbsolutePath.EndsWith("/latest") ? release : Payload)
+            });
     }
 
     private static async Task TestUpdates(string directory)
@@ -101,13 +129,32 @@ internal static class Smoke
             """;
         Check(Updates.ParseRelease(sample,new Version(1,3,1,0)) == null, "相同版本不应重复更新");
         Check(Updates.ParseRelease(sample,new Version(1,10,0,0)) == null, "更新程序不能降级");
-        var next = Updates.ParseRelease(sample,new Version(1,2,9,0))!;
-        var file = Path.Combine(directory,"integrity.test");
-        File.WriteAllText(file,"abc");
-        await Updates.Verify(file,next,default);
-        File.WriteAllText(file,"bad");
-        try { await Updates.Verify(file,next,default); }
-        catch (InvalidDataException) { return; }
-        throw new InvalidOperationException("校验失败的升级包未被拒绝");
+        var stub = new UpdateStub(sample) { Payload="bad" };
+        using var client = new HttpClient(stub);
+        var steps = new List<string>();
+        bool confirm = false, failLaunch = false;
+        using var updater = new Updates(directory,new Version(1,2,9,0),() => steps.Add("exit")) {
+            Client = client,
+            ConfirmExit = async () => { await Task.Yield(); steps.Add("confirm"); return confirm; },
+            StartInstaller = _ => {
+                steps.Add("start");
+                if (failLaunch) throw new IOException("模拟安装器启动失败");
+            }
+        };
+        await updater.CheckAsync();
+        await updater.InstallAsync();
+        Check(updater.Current.State == "error" && steps.Count == 0,"校验失败不应询问退出或执行安装器");
+        stub.Payload = "abc";
+        await updater.CheckAsync();
+        await updater.InstallAsync();
+        Check(updater.Current is { State:"available", Version:"1.3.1" } && steps.SequenceEqual(["confirm"]),
+            "取消升级必须保留重试入口且不启动安装器");
+        steps.Clear(); confirm = failLaunch = true;
+        await updater.InstallAsync();
+        Check(updater.Current.State == "error" && steps.SequenceEqual(["confirm","start"]),"安装器启动失败不应退出");
+        steps.Clear(); failLaunch = false;
+        await updater.CheckAsync();
+        await updater.InstallAsync();
+        Check(steps.SequenceEqual(["confirm","start","exit"]),"升级须先确认一次，再启动安装器并真正退出");
     }
 }

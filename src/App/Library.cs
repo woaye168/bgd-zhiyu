@@ -9,6 +9,7 @@ internal sealed record Library
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
     public int Port { get; init; }
+    public bool AutoPort { get; init; }
     public bool Lan { get; init; }
     public bool LanAi { get; init; } = true;
     public bool Ai { get; init; } = true;
@@ -32,20 +33,23 @@ internal sealed record Library
             return new Source(Identifier(s.Id), s.Name.Trim(), Path.GetFullPath(s.Path), s.Enabled);
         }).ToArray();
         if (sources.DistinctBy(s => s.Id).Count() != sources.Length) throw new ArgumentException("文档源标识重复");
-        int port = Port;
         var reserved = others.Select(x => x.Port).ToHashSet();
-        if (port == 0)
-        {
-            for (int p = 31001; p < 49000; p++)
-            {
-                if (reserved.Contains(p)) continue;
-                using var probe = new TcpListener(Lan && !Adapter.TestLoopback ? IPAddress.Any : IPAddress.Loopback, p);
-                try { probe.Start(); port = p; break; } catch (SocketException) { }
-            }
-        }
+        int port = Port == 0 ? AvailablePort(reserved) : Port;
         if (port is < 1024 or > 65535 || reserved.Contains(port))
             throw new ArgumentException("端口须为 1024–65535，且不能与其他知识库重复");
-        return this with { Id = Identifier(Id), Port = port, Name = Name.Trim(), Sources = sources };
+        return this with { Id = Identifier(Id), AutoPort = AutoPort || Port == 0, Port = port, Name = Name.Trim(), Sources = sources };
+    }
+
+    public int AvailablePort(HashSet<int> reserved)
+    {
+        // Prefer a nearby port on collision, then use the normal automatic allocation range.
+        var nearby = Port == 0 ? 0 : Math.Min(32, 65535 - Port);
+        foreach (int p in Enumerable.Range(Port + 1, nearby).Concat(Enumerable.Range(31001, 49000 - 31001))) {
+            if (reserved.Contains(p)) continue;
+            using var probe = new TcpListener(Lan && !Adapter.TestLoopback ? IPAddress.Any : IPAddress.Loopback, p);
+            try { probe.Start(); return p; } catch (SocketException) { }
+        }
+        throw new IOException("未找到可用的站点端口");
     }
 }
 
@@ -69,7 +73,7 @@ internal sealed class Store
     public void Log(string message)
     {
         try { File.AppendAllText(LogPath, $"{DateTime.Now:s} {message}\n"); }
-        catch (IOException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     public static List<Library> Read(string path)
@@ -85,11 +89,16 @@ internal sealed class Store
         return result;
     }
 
+    public static void Write<T>(string path, T value)
+    {
+        var tmp = path + ".new";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(value, new JsonSerializerOptions(Json) { WriteIndented = true }));
+        File.Move(tmp, path, true);
+    }
+
     public void Commit(List<Library> items)
     {
-        var tmp = FileName + ".new";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(items, new JsonSerializerOptions(Json) { WriteIndented = true }));
-        File.Move(tmp, FileName, true);
+        Write(FileName, items);
         Items = items;
     }
 }

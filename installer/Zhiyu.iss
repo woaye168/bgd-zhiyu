@@ -2,9 +2,11 @@
 #ifndef TestInstall
   #define InstallId "BGD.Zhiyu"
   #define DisplayName "知屿"
+  #define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
 #else
   #define InstallId "BGD.Zhiyu.IsolatedTest"
   #define DisplayName "知屿安装测试"
+  #define RunKey "Software\BGD.Zhiyu.IsolatedTest\Run"
 #endif
 
 [Setup]
@@ -60,6 +62,14 @@ Filename: "{app}\Zhiyu.exe"; Description: "启动{#DisplayName}"; Flags: nowait 
 [Code]
 var
   Upgrading, Completed: Boolean;
+  PreviousDir: String;
+
+function OpenEvent(Access: Cardinal; InheritHandle: BOOL; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(Event: THandle): BOOL;
+  external 'SetEvent@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
 
 { Only touch ordinary installer-created links to this particular installation. }
 function IsOurLink(const Path: String): Boolean;
@@ -114,15 +124,27 @@ begin
   Result := True;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+{ The updater already requests exit. For manual installs and uninstalls use
+  the tray's explicit exit action, never WM_CLOSE or force termination. }
+function DesktopStopped(): Boolean;
 var
   Attempts: Integer;
+  Event: THandle;
 begin
-  Result := '';
+  Result := True;
+  if not CheckForMutexes('Local\{#InstallId}.Desktop') then Exit;
+  if not Upgrading then begin
+    Event := OpenEvent(2, False, 'Local\{#InstallId}.Desktop.Exit');
+    Result := Event <> 0;
+    if not Result then Exit;  { Older versions require manual exit. }
+    Result := SetEvent(Event);
+    CloseHandle(Event);
+    if not Result then Exit;
+  end;
   Attempts := 0;
   while CheckForMutexes('Local\{#InstallId}.Desktop') do begin
-    if (not Upgrading) or (Attempts >= 240) then begin
-      Result := '知屿仍在运行，请先退出知屿，然后重新安装。';
+    if Attempts >= 240 then begin
+      Result := False;
       Exit;
     end;
     Sleep(250);
@@ -130,11 +152,41 @@ begin
   end;
 end;
 
-function InitializeUninstall(): Boolean;
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  Result := not CheckForMutexes('Local\{#InstallId}.Desktop');
-  if not Result then
-    SuppressibleMsgBox('请退出知屿，然后重新卸载。', mbError, MB_OK, IDOK);
+  Result := '';
+  if not DesktopStopped() then
+    Result := '知屿仍在运行，请先退出知屿，然后重新安装。';
+  RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#InstallId}_is1',
+                      'InstallLocation', PreviousDir);
+end;
+
+{ Only migrate or delete the exact command for this installation. }
+procedure UpdateLogin(const OldDir, NewDir: String);
+var
+  Value, Prefix, Args: String;
+begin
+  if OldDir = '' then Exit;
+  if CompareText(AddBackslash(OldDir), AddBackslash(NewDir)) = 0 then Exit;
+  if not RegQueryStringValue(HKCU, '{#RunKey}', '{#InstallId}', Value) then Exit;
+  Prefix := '"' + AddBackslash(OldDir) + 'Zhiyu.exe" ';
+  if CompareText(Value, Prefix + '--login') = 0 then Args := '--login'
+  else if CompareText(Value, Prefix + '--background') = 0 then Args := '--background'
+  else Exit;
+  if NewDir = '' then begin
+    if not RegDeleteValue(HKCU, '{#RunKey}', '{#InstallId}') then Log('Unable to remove login entry');
+  end else if not RegWriteStringValue(HKCU, '{#RunKey}', '{#InstallId}',
+      '"' + AddBackslash(NewDir) + 'Zhiyu.exe" ' + Args) then Log('Unable to migrate login entry');
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then begin
+    if not DesktopStopped() then begin
+      SuppressibleMsgBox('请退出知屿，然后重新卸载。', mbError, MB_OK, IDOK);
+      Abort;
+    end;
+  end else if CurUninstallStep = usPostUninstall then UpdateLogin(ExpandConstant('{app}'), '');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -143,6 +195,7 @@ var
 begin
   if CurStep <> ssDone then Exit;
   Completed := True;
+  UpdateLogin(PreviousDir, ExpandConstant('{app}'));
   MigrateLink('{userprograms}', True);
   MigrateLink('{userdesktop}', WizardIsTaskSelected('desktopicon'));
   if Upgrading then begin
