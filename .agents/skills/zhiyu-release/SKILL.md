@@ -11,6 +11,6 @@ description: 发布知屿的 Windows 版本，排查 GitHub Actions、安装包�
 
 完整脚本可使用 `-IsccPath` 或自动下载校验编译器。验证迁移改动时可先在主分支运行 `gh workflow run upgrade.yml -f fixture=true`，用测试包覆盖真实旧版。此流程仅在干净的 Actions 机器运行。
 
-已获发布授权时，把工作树中的验收成果合入 `main` 并同步远端。确认待发提交与未使用的版本号，再对该提交打标签。`release.yml` 检查标签提交已在远端 `main` 历史中，按标签版本编译，创建安装程序和 SHA-256 摘要。成功后查看 `gh release view $Tag --json assets,url`。客户端会检查公开发行附件的大小和 GitHub 提供的摘要，再调用安装向导。匿名接口限流时可直接核对公开附件。
+获授权后，确认验收提交已进入远端 `main`，使用未占用的版本号打标签。GitHub Actions 构建成功、正式 Release 及安装包和 SHA-256 摘要可用即完成发布。用户通过客户端自行升级，未经明确要求不额外下载复验或操作本机正式环境。
 
-发行后执行 `gh workflow run upgrade.yml` 验证真实旧版更新模块。更新基准旧版时同步工作流里的版本与 SHA-256、`tests/Upgrade/Program.cs` 及旧版快捷方式名称。报告重启后的版本、配置文件校验及是否保持桌面图标选择。
+仅当变更影响安装、升级、校验或迁移行为，或用户明确要求时，执行 `gh workflow run upgrade.yml`。升级测试的基准版本、目标版本及基准安装包 SHA-256 不随普通发布更新，验证前按需同步工作流与 `tests/Upgrade/Program.cs`，确认升级重启、配置及快捷方式保留正常。
