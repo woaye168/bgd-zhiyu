@@ -4,7 +4,7 @@ on:
     inputs:
       fixture:
         type: boolean
-        description: Verify a local v0.4.2 installer over v0.4.1 before publication
+        description: Verify a local v0.4.3 installer over v0.4.1 before publication
         default: false
 permissions:
   contents: read
@@ -19,7 +19,7 @@ jobs:
     env:
       DESKTOP_SHORTCUT: ${{ matrix.desktop }}
       BASE_VERSION: '0.4.1'
-      TARGET_VERSION: '0.4.2'
+      TARGET_VERSION: '0.4.3'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

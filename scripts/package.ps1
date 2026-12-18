@@ -1,7 +1,7 @@
-param([string]$Version = '0.4.2', [switch]$NoArchive, [string]$IsccPath = $env:ISCC)
+param([string]$Version = '0.4.3', [switch]$NoArchive, [string]$IsccPath = $env:ISCC)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric version, e.g. 0.4.2' }
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric version, e.g. 0.4.3' }
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     $owner = [guid]::NewGuid().ToString('N')
