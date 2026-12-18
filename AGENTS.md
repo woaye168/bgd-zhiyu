@@ -2,12 +2,17 @@
 
 知屿为 Windows 用户把 Markdown、CSV、TXT、XLSX 和 DOCX 组织为独立站点。本机桌面支持编辑已有 Markdown。优先保持轻量、少配置、少重复入口。站点内的问答功能名为星澜，实际可用模型取决于部署配置。
 
+## 工程价值观
+
+工程的价值不在于做了多少事情，而在于恰到好处地解决了真实问题。
+
 ## 按任务定位
 
 跨端查询用 `npm run inspect -- editor.save` 查调用、字段、处理位置和测试。`manager.save` 保存库配置，两者共用 `web/manager/bridge.js` 但窗口独立。只传 `editor`、`manager` 或 `site` 可列出操作。查询即时读取源码，动态路径和展开对象需结合实现判断。
 
 | 场景 | 入口 | 按需打开 `.agents/skills/<名称>/SKILL.md` |
 |---|---|---|
+| 工程取舍、复杂性评估及 Agent 工作机制设计 | 当前目标、实际约束与已有实现 | `harness-design` |
 | 需求取舍、交互 | 当前用户目标和相邻界面 | `zhiyu-product`、`zhiyu-ui` |
 | 库设置、文件列表 | `web/manager`、`src/App/Program.cs`、`manager.files` | `zhiyu-ui` |
 | Markdown 编辑与保存 | `web/editor`、`src/App/EditorWindow.cs`、`src/Files` | `zhiyu-editor` |
