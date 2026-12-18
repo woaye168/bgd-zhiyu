@@ -11,6 +11,7 @@ libraries.json
 .env*
 
 # Local experiments, browser diagnostics and session exports
+/.agents/worktrees/
 /.tmp/
 /.temp/
 /tmp/

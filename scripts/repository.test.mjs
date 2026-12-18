@@ -76,3 +76,47 @@ test('real project resources can commit, large staged blob warns despite small w
   assert.match(result.stderr,/large\.md/)
   assert.match(result.stderr,/示意图/)
 })
+
+test('real linked checkout stays isolated, while forced gitlinks and loose files are blocked',t=>{
+  const {git,put} = fixture(t)
+  const run = (...args)=>{
+    const result = git(...args)
+    assert.equal(result.status,0,result.stderr)
+    return result.stdout.trimEnd()
+  }
+  const path = '.agents/worktrees/dsh-demo'
+  run('add','-A')
+  run('commit','-qm','base')
+  run('update-ref','refs/remotes/origin/main','HEAD')
+  run('worktree','add','-qb','topic',path)
+  put(`${path}/feature.md`,'feature')
+  run('-C',path,'add','feature.md')
+  run('-C',path,'commit','-qm','feature')
+  assert.equal(git('-C',path,'merge-base','--is-ancestor','HEAD','refs/remotes/origin/main').status,1)
+  run('merge-base','--is-ancestor','HEAD','refs/remotes/origin/main')
+  run('add','-A')
+  assert.equal(run('status','--porcelain'),'')
+  run('add','-f','--',path)
+  assert.match(run('ls-files','--stage','--',path),/^160000 /)
+  assert.match(git('commit','-qm','reject').stderr,/160000.*独立工作树/)
+  run('restore','--staged','--',path)
+  run('worktree','remove',path)
+  put('.agents/worktrees/report.txt','local')
+  run('add','-f','.agents/worktrees/report.txt')
+  assert.match(git('commit','-qm','reject').stderr,/report\.txt.*独立工作树/)
+})
+
+test('gitlinks outside the worktree pool require a matching staged submodule declaration',t=>{
+  const {git,put} = fixture(t)
+  assert.equal(git('add','-A').status,0)
+  assert.equal(git('commit','-qm','base').status,0)
+  const id = git('rev-parse','HEAD').stdout.trim()
+  assert.equal(git('update-index','--add','--cacheinfo',`160000,${id},vendor/demo`).status,0)
+  const module = '[submodule "demo"]\npath = vendor/demo\nurl = ../demo.git\n'
+  put('.gitmodules',module)
+  assert.match(git('commit','-qm','reject').stderr,/160000.*未在暂存/)
+  assert.equal(git('add','.gitmodules').status,0)
+  put('.gitmodules','')
+  const result = git('commit','-qm','allow')
+  assert.equal(result.status,0,result.stderr)
+})

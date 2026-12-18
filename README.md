@@ -91,11 +91,13 @@ npm ci
 
 新克隆会带上[提交钩子](.githooks/pre-commit)，Git 的本地启用设置不会随仓库复制。`npm ci`（启用安装脚本时）和 `npm run check` 会提示当前状态。也可运行 `npm run hooks:status` 单独查看。审阅并信任钩子后，运行 `npm run hooks:enable` 仅对当前仓库启用。若存在自定义钩子路径、其他钩子或多个工作树，该命令会保留原配置。
 
-未启用时普通提交不会自动运行本项目检查。可手动运行 `node scripts/repository.mjs` 或将它接入已有钩子。它检查 Git 索引里的文件路径和大小。提交前请核对差异，私有文档和会话导出留在仓库外。发布目录另由 `node scripts/publish-check.mjs <目录>` 检查。更多操作见[工作区整理技能](.agents/skills/workspace-hygiene/SKILL.md)。
+未启用时普通提交不会自动运行本项目检查。可手动运行 `node scripts/repository.mjs` 或将它接入已有钩子。检查覆盖暂存路径、文件大小和嵌套仓库引用。提交前请核对差异，私有文档和会话导出留在仓库外。发布目录另由 `node scripts/publish-check.mjs <目录>` 检查。
+
+使用 DSH 工作树时，在会话所在分支开发并提交。主仓库忽略 `.agents/worktrees/`，提交检查也会拦截强制加入的工作树引用和文件。其他位置的子模块应在暂存的 `.gitmodules` 中声明路径和 URL。回收工作树前请核对分支和未提交资料，详见[工作区整理技能](.agents/skills/workspace-hygiene/SKILL.md)。
 
 ## 发布新版本
 
-将变更提交到 `main`。推送新的 `v主版本.次版本.修订号` 标签，GitHub Actions 自动构建、测试、生成 SHA-256 并发布到 Releases，版本号来自标签。以下为下一次发布示例。
+将验收通过的变更合入 `main` 并推送。推送新的 `v主版本.次版本.修订号` 标签后，GitHub Actions 核对该提交已进入远端 `main` 历史，再构建、测试、生成 SHA-256 并发布到 Releases。以下是从已验收的主分支提交发布的示例。
 
 ```powershell
 git push origin main

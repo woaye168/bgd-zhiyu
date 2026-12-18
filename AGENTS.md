@@ -14,7 +14,7 @@
 | 阅读、解析、检索 | `web/site`、`src/App/Site.cs`、`src/Content` | `zhiyu-ui` |
 | 问答、索引与下载 | `web/site/Chat.vue`、`src/Ai` | `zhiyu-ai`、`zhiyu-models` |
 | 验证、安装与更新 | `scripts/test.ps1`、`installer/Zhiyu.iss`、`src/App/Updates.cs` | `zhiyu-testing`、`zhiyu-release` |
-| 临时文件、清理、提交保护 | `artifacts/scratch/`、`npm run clean`、`npm run check` | `workspace-hygiene` |
+| 工作树、临时文件、清理与提交保护 | `git worktree list`、`npm run clean`、`npm run check` | `workspace-hygiene` |
 
 ## 本地开发
 
@@ -24,7 +24,7 @@
 
 ## 需要保留的行为
 
-- 临时文件按需创建在 `artifacts/scratch/<任务>/`，会话导出留在仓库外。提交前检查暂存差异，可运行 `node scripts/repository.mjs` 直接核验暂存内容，不依赖本机是否启用钩子。
+- 在当前工作树内开发和提交。`.agents/worktrees/` 下的独立检出由 Git 管理，勿当作临时目录清理。临时文件放在 `artifacts/scratch/<任务>/`，会话导出留在仓库外。提交前检查暂存差异，可用 `node scripts/repository.mjs` 核验索引。
 - 同一个源可被多库引用。删库、重建索引、关闭服务都不能写原文。工具通过库内 ID 查当前快照，禁止按模型传入的任意路径读盘。
 - 仅当目标知识库开启局域网访问、AI 和访客 AI 权限时，才允许访客使用问答和语义搜索。访客不能指定模型。网络切换不能打断本机阅读。
 - 编辑只用单文件本机桥，勿把系统打开和保存动作映射成 HTTP 或 AI 工具。
