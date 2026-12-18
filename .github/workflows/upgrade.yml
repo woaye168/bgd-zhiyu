@@ -4,7 +4,7 @@ on:
     inputs:
       fixture:
         type: boolean
-        description: Verify a local v0.4.1 installer over v0.4.0 before publication
+        description: Verify a local v0.4.2 installer over v0.4.1 before publication
         default: false
 permissions:
   contents: read
@@ -18,8 +18,8 @@ jobs:
         desktop: [true, false]
     env:
       DESKTOP_SHORTCUT: ${{ matrix.desktop }}
-      BASE_VERSION: '0.4.0'
-      TARGET_VERSION: '0.4.1'
+      BASE_VERSION: '0.4.1'
+      TARGET_VERSION: '0.4.2'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -27,12 +27,12 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: 10.0.x
-      - name: Install previously released v0.4.0 on a clean runner
+      - name: Install previously released v0.4.1 on a clean runner
         shell: pwsh
         run: |
           $name = "BGD-Zhiyu-v$env:BASE_VERSION-win-x64-Setup.exe"
           Invoke-WebRequest "https://github.com/woaye168/bgd-zhiyu/releases/download/v$env:BASE_VERSION/$name" -OutFile $name
-          if ((Get-FileHash $name).Hash -ne '89efc9570feef5382709b14671e92a70a35fab737596872c178211053f9b6b31') { throw 'Old installer checksum failed' }
+          if ((Get-FileHash $name).Hash -ne '19a35ad63f9fe78dfdc5f134e092e93cdf3cf3bfa3ac17e96299a3f44ff11f2c') { throw 'Old installer checksum failed' }
           $desktop = [bool]::Parse($env:DESKTOP_SHORTCUT)
           $task = if ($desktop) { '/TASKS=desktopicon' } else { '/TASKS=!desktopicon' }
           $process = Start-Process "./$name" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART $task" -Wait -PassThru
