@@ -5,6 +5,7 @@ import { AlertTriangle, Check, CodeXml, FilePenLine, LockKeyhole, Save, X } from
 import { request } from '../manager/bridge.js'
 import { compareLines, ending, lf, sourceReason, visualDocument } from './markdown.js'
 import Toolbar from './Toolbar.vue'
+import { taskEnter } from './source.js'
 import { capture, restore, gutter, jumpToLine } from './position.js'
 
 const base = shallowRef(null), external = shallowRef(null), editor = shallowRef(null)
@@ -187,7 +188,7 @@ onUnmounted(() => {
   <section class="notice warn" role="alert" v-if="external"><AlertTriangle/>外部程序已修改文件，当前编辑内容已保留。<button @click="differences">查看差异</button></section>
   <main ref="area" @dragover.prevent @drop.prevent>
     <EditorContent v-if="editor" :editor="editor" class="paper" @click.capture="$event.target.closest('a') && $event.preventDefault()"/>
-    <textarea v-else-if="base" ref="source" aria-label="Markdown 源码" v-model="draft" :readonly="readOnly" spellcheck="false"></textarea>
+    <textarea v-else-if="base" ref="source" aria-label="Markdown 源码" v-model="draft" :readonly="readOnly" spellcheck="false" @keydown.enter.exact="taskEnter"></textarea>
     <div v-else-if="!error" class="waiting">正在读取文档…</div>
   </main>
   <footer v-if="base">

@@ -1,5 +1,6 @@
 import MarkdownIt from 'markdown-it'
 import { diffArrays } from 'diff'
+import { isHistoryTransaction } from '@tiptap/pm/history'
 
 // Markdown-it only supplies boundaries. No HTML renderer is used for user content.
 const parser = new MarkdownIt({html:true,linkify:false})
@@ -41,6 +42,23 @@ parser.block.ruler.before('table','zhiyu-block',(state,line,end,silent)=>{
   state.line=after
   return true
 },{alt:['paragraph','reference']})
+
+// A marker in a fenced code sample or a protected block is not an editable task.
+export function isListItem(text,start) {
+  const line=text.slice(0,start).split('\n').length-1
+  const tokens=[]
+  parser.block.parse(text,parser,{},tokens)
+  return tokens.some(token=>token.type==='list_item_open' && token.map[0]===line)
+}
+
+// Cache offsets, not parser tokens, while the caret moves through the same source.
+export function protectedTaskRanges(text) {
+  const tokens=[], offsets=[0]
+  parser.block.parse(text,parser,{},tokens)
+  for (let i=text.indexOf('\n');i>=0;i=text.indexOf('\n',i+1)) offsets.push(i+1)
+  return tokens.filter(t=>['table_open','fence','code_block','protected','html_block'].includes(t.type))
+    .map(({map:[from,to]})=>[offsets[from],offsets[to]??text.length+1])
+}
 
 function blocks(text) {
   const lines=text.split('\n'), offsets=[]
@@ -110,7 +128,8 @@ function parseInlineAware(manager,raw) {
     }
     return children
   }
-  const doc=manager.parse(masked)
+  // The task tokenizer expects a space after the marker, even on an empty item.
+  const doc=manager.parse(masked.replace(/^([ \t]*[-*+][ \t]+\[[ xX]\])$/gm,'$1 '))
   if (atoms.length) restore(doc)
   if (restored!==atoms.length || doc.content?.length!==1) return null
   return doc.content[0]
@@ -169,7 +188,7 @@ function restoreSpelling(block,canonical) {
       return !checked || old.toLowerCase()===checked.toLowerCase()?match:prefix+checked+end
     })
   }
-  if (!block.canonical.includes('\n')) return canonical
+  if (!block.canonical.includes('\n') && block.node.type.name!=='taskList') return canonical
   const before=block.canonical.split('\n'), after=canonical.split('\n')
   // Tiptap pads every cell when a single wider value is entered. Keep the
   // layout of all unaffected rows, including the separator and header.
@@ -199,6 +218,8 @@ export function attachHybrid(editor,text,update) {
     const value=block.raw ? importBlock(editor,block) : {node:editor.schema.nodes.paragraph.create(),canonical:''}
     Object.assign(block,value,{index:i})
     ids.set(block.node,block)
+    // Lifting a middle item splits the wrapper but retains the untouched task items.
+    if (block.node.type.name==='taskList') block.node.forEach(item=>ids.set(item,block))
     return block.node
   })
   const state=editor.state
@@ -209,8 +230,15 @@ export function attachHybrid(editor,text,update) {
     const next=[]
     let out=prefix, previous=null
     doc.forEach((node,from,i)=>{
-      const origin=ids.get(node)
-      if (i) out+=previous && origin?.index===previous.index+1 ? text.slice(previous.end,origin.start) : '\n\n'
+      const origin=ids.get(node) || (node.type.name==='taskList' && ids.get(node.firstChild))
+      if (i) {
+        let gap=previous && origin?.index===previous.index+1 ? text.slice(previous.end,origin.start) : '\n\n'
+        // Different bullet styles can start separate list blocks without a blank line.
+        // Once one becomes a paragraph it needs a real paragraph boundary.
+        if (gap==='\n' && previous?.node.type.name==='taskList' && origin?.node.type.name==='taskList' &&
+            (node.type.name==='paragraph' || doc.child(i-1).type.name==='paragraph')) gap='\n\n'
+        out+=gap
+      }
       const start=out.length
       if (origin && origin.node.eq(node)) out+=origin.raw
       else {
@@ -232,6 +260,12 @@ export function attachHybrid(editor,text,update) {
   editor.zhiyuRanges=()=>ranges
   editor.on('update',({transaction})=>{
     const doc=editor.state.doc
+    // Undoing a list lift may recreate its wrapper instead of reusing the original node.
+    if (isHistoryTransaction(transaction) && doc.childCount===originals.length) {
+      doc.forEach((node,_pos,i)=>{
+        if (!ids.has(node) && node.eq(originals[i].node)) ids.set(node,originals[i])
+      })
+    }
     // Map each edited top-level block back to its immutable original, even when
     // preceding blocks changed length. New nodes get their own default spacing.
     transaction.before.forEach((node,oldStart)=>{

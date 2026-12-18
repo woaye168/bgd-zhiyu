@@ -1,12 +1,45 @@
 <script setup>
-import { computed, ref } from 'vue'
-import { Bold, Braces, Code, Italic, Link2, List, ListOrdered, Quote, Redo2, Strikethrough, Table, Undo2, X } from 'lucide-vue-next'
-import { safeAddress } from './markdown.js'
+import { computed, ref, watch } from 'vue'
+import { Bold, Braces, Code, Italic, Link2, List, ListChecks, ListOrdered, Quote, Redo2, Strikethrough, Table, Undo2, X } from 'lucide-vue-next'
+import { safeAddress, taskBlocked } from './markdown.js'
+import { protectedTaskRanges } from './hybrid.js'
 import { formatSource } from './source.js'
 
 const props = defineProps({editor:Object,source:Object,disabled:Boolean})
 const link = ref(), href = ref(''), label = ref(''), linkError = ref('')
 const heading = computed(() => props.editor?.getAttributes('heading').level || 0)
+const sourceBlocked=ref(false)
+let checkSource
+watch(()=>props.source,(input,old,onCleanup)=>{
+  if (!input) return
+  let text,ranges,timer
+  function check() {
+    clearTimeout(timer)
+    if (text!==input.value) {
+      text=input.value
+      ranges=protectedTaskRanges(text)
+    }
+    const {selectionStart:start,selectionEnd:end}=input
+    sourceBlocked.value=ranges.some(([from,to])=>start<to && (start===end?start>=from:end>from))
+    return sourceBlocked.value
+  }
+  function update() {
+    // Coalesce typing in long documents. A toolbar click always checks synchronously.
+    if (text===input.value || input.value.length<50000) return check()
+    clearTimeout(timer)
+    timer=setTimeout(check,120)
+  }
+  checkSource=check
+  check()
+  input.addEventListener('selectionchange',update)
+  input.addEventListener('input',update)
+  onCleanup(()=>{
+    clearTimeout(timer)
+    checkSource=undefined
+    input.removeEventListener('selectionchange',update)
+    input.removeEventListener('input',update)
+  })
+},{flush:'post'})
 const buttons = [
   [Bold, '加粗', 'bold', 'toggleBold'], [Italic, '斜体', 'italic','toggleItalic'],
   [Strikethrough,'删除线','strike','toggleStrike'], [Code,'行内代码','code','toggleCode'],
@@ -16,7 +49,7 @@ const buttons = [
 const tableActions = [['增加行','addRowAfter'],['增加列','addColumnAfter'],['删除行','deleteRow'],['删除列','deleteColumn'],['删除表格','deleteTable']]
 function run(mark,command,options) {
   if (props.editor) props.editor.chain().focus()[command](options).run()
-  else formatSource(props.source,mark,options)
+  else if (mark!=='taskList' || !checkSource?.()) formatSource(props.source,mark,options)
 }
 function setHeading(event) {
   const level=Number(event.target.value)
@@ -67,6 +100,7 @@ function applyLink() {
     <i/>
     <button title="链接" aria-label="链接" :aria-pressed="editor?.isActive('link')" @click="editLink"><Link2/></button>
     <button title="插入表格" aria-label="插入表格" :disabled="editor?.isActive('table')" @click="run('table','insertTable',{rows:3,cols:3,withHeaderRow:true})"><Table/></button>
+    <button title="任务列表" aria-label="任务列表" :aria-pressed="editor?.isActive('taskList')" :disabled="editor ? taskBlocked(editor.state) : sourceBlocked" @click="run('taskList','toggleTaskList')"><ListChecks/></button>
     <div class="table-actions" v-if="editor?.isActive('table')">
       <button v-for="[name,cmd] in tableActions" :key="cmd" @click="editor.chain().focus()[cmd]().run()">{{name}}</button>
     </div>

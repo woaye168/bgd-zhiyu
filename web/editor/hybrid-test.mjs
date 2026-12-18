@@ -85,6 +85,52 @@ try {
   await page.locator('input[type=checkbox]').first().click()
   assert.equal(await out(),mixed.replace('[ ]','[x]'))
   await rangeCheck()
+  const toggleAll=()=>page.evaluate(()=>editor.chain().selectAll().toggleTaskList().run())
+  await open('前文\n\n甲\n乙\n丙\n\n后文')
+  await page.evaluate(()=>{
+    const {from,to}=editor.zhiyuRanges()[1]
+    editor.chain().setTextSelection({from:from+1,to:to-1}).toggleTaskList().run()
+  })
+  assert.equal(await out(),'前文\n\n- [ ] 甲\n- [ ] 乙\n- [ ] 丙\n\n后文')
+  await page.evaluate(()=>editor.commands.undo())
+  assert.equal(await out(),'前文\n\n甲\n乙\n丙\n\n后文')
+  const groups='* [X]   完成\n\n- [ ] 继续\n- [ ]\n'
+  await open(groups)
+  assert.deepEqual(await kinds(),['taskList','taskList'])
+  await toggleAll()
+  assert.deepEqual(await kinds(),['paragraph','paragraph','paragraph'])
+  await page.evaluate(()=>editor.commands.undo())
+  assert.equal(await out(),groups)
+  await rangeCheck()
+  for (const original of ['- [x] 甲\n- [ ] 乙\n- [x] 丙','* [X]   甲\n* [ ] 乙\n* [X]   丙','* [X] 甲\n- [ ] 乙\n+ [x] 丙']) {
+    const [first,,last]=original.split('\n')
+    await open(original)
+    await page.evaluate(()=>{
+      let middle
+      editor.state.doc.descendants((node,pos)=>{if (node.text==='乙') middle=pos})
+      editor.chain().setTextSelection(middle).toggleTaskList().run()
+    })
+    assert.equal(await out(),`${first}\n\n乙\n\n${last}`)
+    await page.evaluate(()=>editor.commands.undo())
+    assert.equal(await out(),original)
+    await page.evaluate(()=>editor.commands.redo())
+    assert.equal(await out(),`${first}\n\n乙\n\n${last}`)
+    await open(await out())
+    assert.deepEqual(await kinds(),['taskList','paragraph','taskList'])
+    await rangeCheck()
+  }
+  const partial='第一行\n**第二行**\n\n- [x] 完成\n\n最后一段'
+  await open(partial)
+  await toggleAll()
+  const tasks='- [ ] 第一行\n- [ ] **第二行**\n- [x] 完成\n- [ ] 最后一段'
+  assert.equal(await out(),tasks)
+  await toggleAll()
+  assert.equal(await out(),'第一行\n\n**第二行**\n\n完成\n\n最后一段')
+  await page.evaluate(()=>editor.commands.undo())
+  assert.equal(await out(),tasks)
+  await page.evaluate(()=>editor.commands.undo())
+  assert.equal(await out(),partial)
+  await rangeCheck()
   const duplicate='# 开头\n第一段\n\n\n同名\n\n同名\n\n尾巴\n'
   await open(duplicate)
   await page.evaluate(()=>{
