@@ -82,7 +82,7 @@ Windows x64、PowerShell 7.3+、Node.js 24、.NET 10 SDK。桌面端使用 WinFo
 npm ci
 ./scripts/test.ps1
 ./scripts/test.ps1 -Scope Desktop
-./scripts/package.ps1 -Version 0.4.3
+./scripts/package.ps1 -Version 0.5.0
 ```
 
 安装依赖后，`npm run inspect -- editor.save` 可离线查看当前调用位置、处理分支和关联测试。也可按 `editor`、`manager`、`site` 列出操作，再查 `manager.files`、`site.sheet` 等具体入口。查询只读工作区源码，无需生成索引。
